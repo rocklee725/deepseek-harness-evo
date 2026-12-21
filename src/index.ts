@@ -54,9 +54,24 @@ import { MagpieTierBridge } from './routing/magpie-bridge.js';
 import { EvolutionDashboardServer } from './dashboard/server.js';
 import {
   resolveEvoRoot,
+  type CordisLikeContext,
+  type Disposer,
   type FlashBoosterConfig,
   type MagpieTierRoutingConfig,
 } from './types.js';
+
+/**
+ * 根 Cordis 插件入口：满足 DSH `dsh-client-modules` 规则，
+ * 让浏览器半侧 `./client`（client.js）能够可靠挂载到模块名等于包名的行上。
+ */
+export const name = 'dsh-evo-bundle';
+export const inject: string[] = [];
+
+export function apply(ctx: CordisLikeContext): Disposer {
+  return ctx.effect(() => {
+    return () => {};
+  });
+}
 
 export interface EvoRuntime {
   evoRoot: string;

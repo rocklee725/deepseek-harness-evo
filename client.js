@@ -1,0 +1,629 @@
+/**
+ * DSH-Evo 浏览器半侧操作台（DSH Desktop / Web 原生插件 UI）
+ * 挂载位置：
+ *   - sidebar.panellist（左侧导航栏「进化中心」）
+ *   - main（主工作区完整操作台）
+ *   - plugins.bundle.config（「插件 → 已安装 → dsh-evo-bundle」设置页）
+ */
+window.__ModuleLoader__.load({
+  id: "dsh-evo-bundle",
+  factory: (require) => {
+    var module = { exports: {} };
+    var exports = module.exports;
+    var React = require("react");
+    var h = React.createElement;
+    var useState = React.useState;
+    var useEffect = React.useEffect;
+    var useCallback = React.useCallback;
+
+    var API_BASE = "http://127.0.0.1:4318";
+    var STYLE_ID = "dsh-evo-workbench-styles";
+
+    var GROUP_LABELS = {
+      "group/t2": "group/t2 — T2 强力与免费（DeepSeek Flash 优先）",
+      "group/t1": "group/t1 — T1 一流（异构主力）",
+      "group/t0": "group/t0 — T0 顶尖（救急/终审）",
+      "group/tier-auto": "group/tier-auto — 三档自动分级",
+      "group/pojia": "group/pojia — POJIA（纯国内免费优先）",
+      "group/locmodel": "group/locmodel — 本地当前模型",
+    };
+
+    var STATUS_LABELS = {
+      draft: "草稿",
+      replaying: "模拟考中",
+      auditing: "审计中",
+      awaiting_human: "待你批准",
+      canary: "灰度试跑",
+      promoted: "已生效",
+      rolled_back: "已撤回",
+      rejected: "已拦截",
+    };
+
+    var ROLES = [
+      { key: "dailyWorker", name: "日常干活主力", desc: "95% 日常任务与压缩" },
+      { key: "auditor", name: "2号 红队考官", desc: "异构挑刺把关与降级备援" },
+      { key: "escalation", name: "1号 顶级救场", desc: "卡壳微剂量救急与高危终审" },
+    ];
+
+    var SCOPED_CSS = [
+      ".dsh-evo-root{--dsh-evo-bg:#0d0e11;--dsh-evo-surface:#131418;--dsh-evo-card:#181a20;--dsh-evo-line:rgba(255,255,255,.08);--dsh-evo-line-strong:rgba(255,255,255,.14);--dsh-evo-hover:rgba(255,255,255,.05);--dsh-evo-text:#f3f4f6;--dsh-evo-secondary:#9ca3af;--dsh-evo-muted:#6b7280;--dsh-evo-success:#10b981;--dsh-evo-warning:#f59e0b;--dsh-evo-danger:#ef4444;--dsh-evo-accent:#3b82f6;color-scheme:dark;min-height:100%;background:var(--dsh-evo-bg);color:var(--dsh-evo-text);font:400 14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;overflow-y:auto;}",
+      ".dsh-evo-root,.dsh-evo-root *,.dsh-evo-root *::before,.dsh-evo-root *::after{box-sizing:border-box;}",
+      ".dsh-evo-shell{max-width:1120px;margin:0 auto;padding:24px 28px 40px;display:grid;gap:18px;}",
+      ".dsh-evo-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding-bottom:16px;border-bottom:1px solid var(--dsh-evo-line);}",
+      ".dsh-evo-title-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}",
+      ".dsh-evo-title{margin:0;font-size:21px;font-weight:650;letter-spacing:-.01em;color:var(--dsh-evo-text);}",
+      ".dsh-evo-sub{font-size:12px;color:var(--dsh-evo-muted);margin-top:2px;}",
+      ".dsh-evo-seal{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border:1px solid var(--dsh-evo-line);border-radius:999px;background:var(--dsh-evo-surface);font-size:12px;color:var(--dsh-evo-secondary);white-space:nowrap;}",
+      ".dsh-evo-dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex-shrink:0;}",
+      ".dsh-evo-dot.ok{background:var(--dsh-evo-success);}.dsh-evo-dot.bad{background:var(--dsh-evo-danger);}.dsh-evo-dot.off{background:var(--dsh-evo-muted);}",
+      ".dsh-evo-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px;}",
+      ".dsh-evo-seg{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--dsh-evo-line);border-radius:8px;background:var(--dsh-evo-surface);}",
+      ".dsh-evo-seg-btn{border:1px solid transparent;background:transparent;color:var(--dsh-evo-secondary);padding:5px 11px;border-radius:6px;font-size:12.5px;font-weight:500;cursor:pointer;white-space:nowrap;}",
+      ".dsh-evo-seg-btn:hover{background:var(--dsh-evo-hover);color:var(--dsh-evo-text);}",
+      ".dsh-evo-seg-btn.active{background:var(--dsh-evo-card);border-color:var(--dsh-evo-line-strong);color:var(--dsh-evo-text);font-weight:650;}",
+      ".dsh-evo-btn{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:6px 13px;border-radius:8px;border:1px solid var(--dsh-evo-line);background:var(--dsh-evo-card);color:var(--dsh-evo-text);font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;}",
+      ".dsh-evo-btn:hover:not(:disabled){border-color:var(--dsh-evo-line-strong);background:#1f2229;}",
+      ".dsh-evo-btn:disabled{opacity:.5;cursor:not-allowed;}",
+      ".dsh-evo-btn.primary{background:var(--dsh-evo-text);color:#0d0e11;border-color:transparent;}",
+      ".dsh-evo-btn.primary:hover:not(:disabled){background:#e5e7eb;}",
+      ".dsh-evo-btn.approve{background:rgba(16,185,129,.14);color:#34d399;border-color:rgba(16,185,129,.3);min-height:28px;padding:4px 10px;margin-right:6px;}",
+      ".dsh-evo-btn.reject{background:rgba(239,68,68,.12);color:#f87171;border-color:rgba(239,68,68,.28);min-height:28px;padding:4px 10px;margin-right:6px;}",
+      ".dsh-evo-btn.rollback{background:rgba(245,158,11,.14);color:#fbbf24;border-color:rgba(245,158,11,.32);min-height:28px;padding:4px 10px;}",
+      ".dsh-evo-bento{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:12px;}",
+      ".dsh-evo-card{background:var(--dsh-evo-card);border:1px solid var(--dsh-evo-line);border-radius:12px;padding:16px 18px;}",
+      ".dsh-evo-metric.primary{grid-column:span 6;background:linear-gradient(180deg,#1a1d24 0%,#16181e 100%);}",
+      ".dsh-evo-metric.secondary{grid-column:span 3;}",
+      ".dsh-evo-metric-label{font-size:12.5px;color:var(--dsh-evo-secondary);}",
+      ".dsh-evo-metric-val{font-size:26px;font-weight:700;letter-spacing:-.02em;color:var(--dsh-evo-text);margin-top:6px;font-variant-numeric:tabular-nums;}",
+      ".dsh-evo-metric.primary .dsh-evo-metric-val{font-size:32px;}",
+      ".dsh-evo-metric-sub{font-size:11.5px;color:var(--dsh-evo-muted);margin-top:4px;}",
+      ".dsh-evo-sec-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:14px;}",
+      ".dsh-evo-sec-title{margin:0;font-size:15px;font-weight:650;color:var(--dsh-evo-text);}",
+      ".dsh-evo-meta{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dsh-evo-secondary);}",
+      ".dsh-evo-roster{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;}",
+      ".dsh-evo-role{background:var(--dsh-evo-surface);border:1px solid var(--dsh-evo-line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:12px;}",
+      ".dsh-evo-role.off{opacity:.62;}",
+      ".dsh-evo-role-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;}",
+      ".dsh-evo-role-name{font-size:13.5px;font-weight:650;color:var(--dsh-evo-text);}",
+      ".dsh-evo-role-desc{font-size:12px;color:var(--dsh-evo-muted);margin-top:2px;}",
+      ".dsh-evo-switch{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dsh-evo-secondary);cursor:pointer;white-space:nowrap;}",
+      ".dsh-evo-switch-btn{position:relative;width:36px;height:20px;border-radius:999px;border:1px solid var(--dsh-evo-line-strong);background:#262933;padding:0;cursor:pointer;}",
+      ".dsh-evo-switch-btn::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#9ca3af;transition:transform .16s,background .16s;}",
+      ".dsh-evo-switch-btn.on{background:rgba(16,185,129,.22);border-color:rgba(16,185,129,.65);}",
+      ".dsh-evo-switch-btn.on::after{transform:translateX(16px);background:var(--dsh-evo-success);}",
+      ".dsh-evo-select{width:100%;height:34px;border-radius:8px;border:1px solid var(--dsh-evo-line-strong);background:var(--dsh-evo-bg);color:var(--dsh-evo-text);padding:0 10px;font-size:12.5px;cursor:pointer;}",
+      ".dsh-evo-select:disabled{opacity:.45;cursor:not-allowed;}",
+      ".dsh-evo-foot{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:14px;padding-top:12px;border-top:1px solid var(--dsh-evo-line);flex-wrap:wrap;}",
+      ".dsh-evo-tip{font-size:12px;color:var(--dsh-evo-success);margin-right:auto;}",
+      ".dsh-evo-tabs{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--dsh-evo-line);border-radius:9px;background:var(--dsh-evo-surface);margin-bottom:14px;overflow-x:auto;max-width:100%;}",
+      ".dsh-evo-tab{border:1px solid transparent;background:transparent;color:var(--dsh-evo-secondary);padding:6px 14px;border-radius:6px;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;}",
+      ".dsh-evo-tab.active{background:var(--dsh-evo-card);border-color:var(--dsh-evo-line-strong);color:var(--dsh-evo-text);font-weight:650;}",
+      ".dsh-evo-table-wrap{overflow-x:auto;}",
+      ".dsh-evo-table{width:100%;border-collapse:collapse;font-size:13px;}",
+      ".dsh-evo-table th{text-align:left;padding:10px 8px;font-size:12px;font-weight:600;color:var(--dsh-evo-muted);border-bottom:1px solid var(--dsh-evo-line);white-space:nowrap;}",
+      ".dsh-evo-table td{padding:11px 8px;border-bottom:1px solid var(--dsh-evo-line);vertical-align:top;color:var(--dsh-evo-text);}",
+      ".dsh-evo-table tr:last-child td{border-bottom:0;}",
+      ".dsh-evo-pill{display:inline-block;padding:2px 8px;border-radius:999px;border:1px solid var(--dsh-evo-line);background:var(--dsh-evo-surface);color:var(--dsh-evo-secondary);font-size:11.5px;white-space:nowrap;}",
+      ".dsh-evo-empty{padding:32px 16px;text-align:center;color:var(--dsh-evo-muted);font-size:13px;}",
+      ".dsh-evo-report{margin:0;padding:16px;border-radius:10px;border:1px solid var(--dsh-evo-line);background:var(--dsh-evo-bg);color:#d1d5db;font:400 12.5px/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;max-height:400px;overflow:auto;}",
+      "@media (max-width:900px){.dsh-evo-metric.secondary{grid-column:span 6;}.dsh-evo-roster{grid-template-columns:1fr;}}",
+      "@media (max-width:600px){.dsh-evo-shell{padding:16px;}.dsh-evo-metric.primary,.dsh-evo-metric.secondary{grid-column:span 12;}}",
+    ].join("\n");
+
+    function ensureStyles() {
+      if (typeof document === "undefined") return;
+      if (document.getElementById(STYLE_ID)) return;
+      var style = document.createElement("style");
+      style.id = STYLE_ID;
+      style.textContent = SCOPED_CSS;
+      document.head.appendChild(style);
+    }
+
+    function EvoIcon(props) {
+      var size = (props && props.size) || 16;
+      return h(
+        "svg",
+        {
+          width: size,
+          height: size,
+          viewBox: "0 0 24 24",
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: "1.7",
+          strokeLinecap: "round",
+          strokeLinejoin: "round",
+          "aria-hidden": "true",
+        },
+        h("path", { d: "M7 18c0-4 2.5-6 5.5-7 2.5-.8 4.5-2.5 4.5-5" }),
+        h("path", { d: "M6 8c2-2 4.5-2.6 7-1.8" }),
+        h("circle", { cx: "17", cy: "6", r: "2" }),
+        h("circle", { cx: "7", cy: "18", r: "2" }),
+        h("circle", { cx: "6", cy: "8", r: "1.6" })
+      );
+    }
+
+    function EvoWorkbench() {
+      ensureStyles();
+      var stateTuple = useState(null);
+      var overview = stateTuple[0];
+      var setOverview = stateTuple[1];
+
+      var rosterTuple = useState(null);
+      var roster = rosterTuple[0];
+      var setRoster = rosterTuple[1];
+
+      var groupsTuple = useState(["group/t2", "group/t1", "group/t0", "group/tier-auto", "group/pojia", "group/locmodel"]);
+      var groups = groupsTuple[0];
+      var setGroups = groupsTuple[1];
+
+      var gwTuple = useState(false);
+      var gwOnline = gwTuple[0];
+      var setGwOnline = gwTuple[1];
+
+      var tabTuple = useState("proposals");
+      var activeTab = tabTuple[0];
+      var setActiveTab = tabTuple[1];
+
+      var tipTuple = useState("");
+      var tip = tipTuple[0];
+      var setTip = tipTuple[1];
+
+      var errTuple = useState("");
+      var errorText = errTuple[0];
+      var setErrorText = errTuple[1];
+
+      var busyTuple = useState(false);
+      var busy = busyTuple[0];
+      var setBusy = busyTuple[1];
+
+      var flashTip = useCallback(function (msg) {
+        setTip(msg);
+        setTimeout(function () {
+          setTip(function (cur) { return cur === msg ? "" : cur; });
+        }, 2600);
+      }, []);
+
+      var loadAll = useCallback(async function () {
+        try {
+          var responses = await Promise.all([
+            fetch(API_BASE + "/api/overview"),
+            fetch(API_BASE + "/api/routing"),
+          ]);
+          if (!responses[0].ok) throw new Error("HTTP " + responses[0].status);
+          var ov = await responses[0].json();
+          setOverview(ov);
+          setErrorText("");
+          if (responses[1].ok) {
+            var rt = await responses[1].json();
+            setRoster(rt.roster || ov.roster);
+            setGroups(rt.availableModels || ov.availableModels || []);
+            setGwOnline(Boolean(rt.gatewayReachable));
+          } else if (ov.roster) {
+            setRoster(ov.roster);
+            setGroups(ov.availableModels || []);
+          }
+        } catch (err) {
+          setErrorText("暂未连接到本地进化服务（" + API_BASE + "）。请确认插件已启用，或点击重试。");
+        }
+      }, []);
+
+      useEffect(function () {
+        loadAll();
+      }, [loadAll]);
+
+      var setAutonomy = async function (level) {
+        await fetch(API_BASE + "/api/autonomy", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ level: level }),
+        });
+        await loadAll();
+      };
+
+      var runDreamer = async function () {
+        setBusy(true);
+        try {
+          await fetch(API_BASE + "/api/dreamer/run", { method: "POST" });
+          await loadAll();
+          setActiveTab("reports");
+          flashTip("整理完成，已生成最新战报");
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      var refreshGroups = async function () {
+        var res = await fetch(API_BASE + "/api/routing");
+        if (res.ok) {
+          var rt = await res.json();
+          setGroups(rt.availableModels || []);
+          setGwOnline(Boolean(rt.gatewayReachable));
+          flashTip("已同步最新 Magpie 路由组");
+        }
+      };
+
+      var toggleRole = function (roleKey) {
+        if (!roster || !roster[roleKey]) return;
+        var next = Object.assign({}, roster);
+        next[roleKey] = Object.assign({}, roster[roleKey], { enabled: !roster[roleKey].enabled });
+        setRoster(next);
+      };
+
+      var changeRoleGroup = function (roleKey, value) {
+        if (!roster || !roster[roleKey]) return;
+        var next = Object.assign({}, roster);
+        next[roleKey] = Object.assign({}, roster[roleKey], { model: value });
+        setRoster(next);
+      };
+
+      var saveRoster = async function () {
+        if (!roster) return;
+        var res = await fetch(API_BASE + "/api/routing", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dailyWorker: roster.dailyWorker,
+            auditor: roster.auditor,
+            escalation: roster.escalation,
+          }),
+        });
+        if (res.ok) {
+          flashTip("排班已保存并生效");
+          await loadAll();
+        } else {
+          flashTip("保存失败，请重试");
+        }
+      };
+
+      var actProposal = async function (id, action) {
+        await fetch(API_BASE + "/api/proposals/" + encodeURIComponent(id) + "/" + action, {
+          method: "POST",
+        });
+        await loadAll();
+      };
+
+      if (errorText && !overview) {
+        return h(
+          "div",
+          { className: "dsh-evo-root" },
+          h(
+            "div",
+            { className: "dsh-evo-shell" },
+            h(
+              "div",
+              { className: "dsh-evo-card", style: { textAlign: "center", padding: "48px 24px" } },
+              h("h2", { className: "dsh-evo-title", style: { marginBottom: "8px" } }, "进化中心"),
+              h("p", { style: { color: "#9ca3af", marginBottom: "18px" } }, errorText),
+              h("button", { className: "dsh-evo-btn primary", onClick: loadAll }, "重试连接")
+            )
+          )
+        );
+      }
+
+      if (!overview) {
+        return h(
+          "div",
+          { className: "dsh-evo-root" },
+          h(
+            "div",
+            { className: "dsh-evo-shell" },
+            h("div", { className: "dsh-evo-card dsh-evo-empty" }, "正在加载进化中心数据…")
+          )
+        );
+      }
+
+      var m = overview.metrics;
+      var metricDefs = [
+        { cls: "primary", label: "预估省下 Token", value: Number(m.estimatedTokensSaved || 0).toLocaleString(), sub: "靠技能复用、避坑修正与编译插件累计节约" },
+        { cls: "primary", label: "活跃技能手册", value: m.activeSkills + " 本", sub: "平时仅注入精简目录，命中时按需展开" },
+        { cls: "secondary", label: "已打包小程序", value: m.compiledPlugins + " 个", sub: "多步经验固化" },
+        { cls: "secondary", label: "疫苗拦坑 / 修正", value: m.totalVaccineInterventions + " 次", sub: "避免无效重试" },
+        { cls: "secondary", label: "微剂量借脑", value: m.teacherEscalations + " 次", sub: "卡壳单步破局" },
+        { cls: "secondary", label: "今日剩余预算", value: Number(m.budgetRemaining || 0).toLocaleString(), sub: "防进化烧钱闸门" },
+      ];
+
+      return h(
+        "div",
+        { className: "dsh-evo-root" },
+        h(
+          "div",
+          { className: "dsh-evo-shell" },
+          // Header
+          h(
+            "header",
+            { className: "dsh-evo-header" },
+            h(
+              "div",
+              null,
+              h(
+                "div",
+                { className: "dsh-evo-title-row" },
+                h("h1", { className: "dsh-evo-title" }, "进化中心"),
+                h(
+                  "span",
+                  { className: "dsh-evo-seal" },
+                  h("span", { className: "dsh-evo-dot " + (overview.kernelIntegrity.valid ? "ok" : "bad") }),
+                  overview.kernelIntegrity.valid ? "安全封条完好" : "警告：安全封条被改动"
+                )
+              ),
+              h("div", { className: "dsh-evo-sub" }, "DSH-Evo · 弱模型战力放大 · Magpie 路由排班")
+            ),
+            h(
+              "div",
+              { className: "dsh-evo-actions" },
+              h(
+                "div",
+                { className: "dsh-evo-seg", role: "group", "aria-label": "进化放权档位" },
+                [1, 2, 3].map(function (lv) {
+                  var label = lv === 1 ? "1档 保守" : lv === 2 ? "2档 顺手托管" : "3档 全速";
+                  return h(
+                    "button",
+                    {
+                      key: lv,
+                      type: "button",
+                      className: "dsh-evo-seg-btn" + (overview.autonomyLevel === lv ? " active" : ""),
+                      onClick: function () { setAutonomy(lv); },
+                    },
+                    label
+                  );
+                })
+              ),
+              h(
+                "button",
+                { type: "button", className: "dsh-evo-btn", disabled: busy, onClick: runDreamer },
+                busy ? "整理中…" : "立即整理"
+              )
+            )
+          ),
+          // Bento Metrics
+          h(
+            "div",
+            { className: "dsh-evo-bento" },
+            metricDefs.map(function (item) {
+              return h(
+                "div",
+                { key: item.label, className: "dsh-evo-card dsh-evo-metric " + item.cls },
+                h("div", { className: "dsh-evo-metric-label" }, item.label),
+                h("div", { className: "dsh-evo-metric-val" }, item.value),
+                h("div", { className: "dsh-evo-metric-sub" }, item.sub)
+              );
+            })
+          ),
+          // 3 Role Roster Panel (Pure <select> dropdown, no text input)
+          h(
+            "section",
+            { className: "dsh-evo-card" },
+            h(
+              "div",
+              { className: "dsh-evo-sec-head" },
+              h("h2", { className: "dsh-evo-sec-title" }, "3 岗位排班开关与选人台"),
+              h(
+                "div",
+                { className: "dsh-evo-meta" },
+                h("span", { className: "dsh-evo-dot " + (gwOnline ? "ok" : "off") }),
+                gwOnline ? "Magpie 网关在线 · 关掉即 0 花费" : "Magpie 网关离线 · 显示内置路由组"
+              )
+            ),
+            h(
+              "div",
+              { className: "dsh-evo-roster" },
+              ROLES.map(function (r) {
+                var item = (roster && roster[r.key]) || { enabled: true, model: "group/t2" };
+                var options = Array.from(new Set(groups.concat([item.model])));
+                return h(
+                  "div",
+                  { key: r.key, className: "dsh-evo-role" + (item.enabled ? "" : " off") },
+                  h(
+                    "div",
+                    { className: "dsh-evo-role-top" },
+                    h(
+                      "div",
+                      null,
+                      h("div", { className: "dsh-evo-role-name" }, r.name),
+                      h("div", { className: "dsh-evo-role-desc" }, r.desc)
+                    ),
+                    h(
+                      "div",
+                      { className: "dsh-evo-switch", onClick: function () { toggleRole(r.key); } },
+                      h("span", null, item.enabled ? "已上岗" : "已休息"),
+                      h("button", {
+                        type: "button",
+                        role: "switch",
+                        "aria-checked": String(item.enabled),
+                        "aria-label": "启用" + r.name,
+                        className: "dsh-evo-switch-btn" + (item.enabled ? " on" : ""),
+                      })
+                    )
+                  ),
+                  h(
+                    "select",
+                    {
+                      className: "dsh-evo-select",
+                      value: item.model,
+                      disabled: !item.enabled,
+                      "aria-label": r.name + "路由组",
+                      onChange: function (e) { changeRoleGroup(r.key, e.target.value); },
+                    },
+                    options.map(function (g) {
+                      return h("option", { key: g, value: g }, GROUP_LABELS[g] || g);
+                    })
+                  )
+                );
+              })
+            ),
+            h(
+              "div",
+              { className: "dsh-evo-foot" },
+              h("span", { className: "dsh-evo-tip", role: "status" }, tip),
+              h("button", { type: "button", className: "dsh-evo-btn", onClick: refreshGroups }, "刷新路由组"),
+              h("button", { type: "button", className: "dsh-evo-btn primary", onClick: saveRoster }, "保存排班")
+            )
+          ),
+          // 3 Tabs Panel
+          h(
+            "section",
+            { className: "dsh-evo-card" },
+            h(
+              "div",
+              { className: "dsh-evo-tabs", role: "tablist" },
+              [
+                { id: "proposals", label: "进化提案与审批" },
+                { id: "skills", label: "技能手册与血缘" },
+                { id: "reports", label: "每日进化战报" },
+              ].map(function (t) {
+                return h(
+                  "button",
+                  {
+                    key: t.id,
+                    type: "button",
+                    role: "tab",
+                    "aria-selected": String(activeTab === t.id),
+                    className: "dsh-evo-tab" + (activeTab === t.id ? " active" : ""),
+                    onClick: function () { setActiveTab(t.id); },
+                  },
+                  t.label
+                );
+              })
+            ),
+            activeTab === "proposals"
+              ? h(
+                  "div",
+                  { className: "dsh-evo-table-wrap", role: "tabpanel" },
+                  overview.proposals.length === 0
+                    ? h("div", { className: "dsh-evo-empty" }, "暂无待处理进化提案，日常使用中系统会自动沉淀并提交。")
+                    : h(
+                        "table",
+                        { className: "dsh-evo-table" },
+                        h(
+                          "thead",
+                          null,
+                          h("tr", null, h("th", null, "提案"), h("th", null, "层级"), h("th", null, "目标"), h("th", null, "状态"), h("th", null, "说明与审计"), h("th", null, "操作"))
+                        ),
+                        h(
+                          "tbody",
+                          null,
+                          overview.proposals.map(function (p) {
+                            var canReview = p.lifecycle === "awaiting_human" || p.lifecycle === "auditing";
+                            var canRollback = (p.lifecycle === "promoted" || p.lifecycle === "canary") && Boolean(p.rollbackPointer);
+                            return h(
+                              "tr",
+                              { key: p.proposalId },
+                              h("td", null, h("code", null, p.proposalId)),
+                              h("td", null, h("span", { className: "dsh-evo-pill" }, p.targetLayer)),
+                              h("td", null, p.targetId),
+                              h("td", null, h("span", { className: "dsh-evo-pill" }, STATUS_LABELS[p.lifecycle] || p.lifecycle)),
+                              h(
+                                "td",
+                                null,
+                                p.rationale,
+                                h(
+                                  "div",
+                                  { style: { fontSize: "11.5px", color: "#6b7280", marginTop: "4px" } },
+                                  p.auditResult ? "审稿: " + p.auditResult.reviewerModelId + " (" + p.auditResult.verdict + ")" : "未审计"
+                                )
+                              ),
+                              h(
+                                "td",
+                                { style: { whiteSpace: "nowrap" } },
+                                canReview ? h("button", { type: "button", className: "dsh-evo-btn approve", onClick: function () { actProposal(p.proposalId, "approve"); } }, "批准") : null,
+                                canReview ? h("button", { type: "button", className: "dsh-evo-btn reject", onClick: function () { actProposal(p.proposalId, "reject"); } }, "驳回") : null,
+                                canRollback ? h("button", { type: "button", className: "dsh-evo-btn rollback", onClick: function () { actProposal(p.proposalId, "rollback"); } }, "一键撤回") : null
+                              )
+                            );
+                          })
+                        )
+                      )
+                )
+              : null,
+            activeTab === "skills"
+              ? h(
+                  "div",
+                  { className: "dsh-evo-table-wrap", role: "tabpanel" },
+                  overview.skills.length === 0
+                    ? h("div", { className: "dsh-evo-empty" }, "暂无技能手册记录，完成 3 次相似任务后会自动沉淀第一本手册。")
+                    : h(
+                        "table",
+                        { className: "dsh-evo-table" },
+                        h(
+                          "thead",
+                          null,
+                          h("tr", null, h("th", null, "技能ID"), h("th", null, "名称"), h("th", null, "版本"), h("th", null, "命中"), h("th", null, "成功率"), h("th", null, "来源轨迹"), h("th", null, "已编译插件"))
+                        ),
+                        h(
+                          "tbody",
+                          null,
+                          overview.skills.map(function (s) {
+                            return h(
+                              "tr",
+                              { key: s.id },
+                              h("td", null, h("code", null, s.id)),
+                              h("td", null, s.name),
+                              h("td", null, h("span", { className: "dsh-evo-pill" }, "v" + s.version)),
+                              h("td", null, String(s.hitCount)),
+                              h("td", null, Math.round((s.successRate || 0) * 100) + "%"),
+                              h("td", { style: { color: "#9ca3af", fontSize: "12px" } }, (s.lineageTrajectoryIds || []).join(", ") || "—"),
+                              h("td", null, s.compiledPluginId || "—")
+                            );
+                          })
+                        )
+                      )
+                )
+              : null,
+            activeTab === "reports"
+              ? h(
+                  "pre",
+                  { className: "dsh-evo-report", role: "tabpanel" },
+                  overview.reports && overview.reports.length ? overview.reports[0] : "今日战报尚未生成，点击右上角「立即整理」即可生成。"
+                )
+              : null
+          )
+        )
+      );
+    }
+
+    var inject = ["slots"];
+
+    function apply(ctx) {
+      var slots = ctx.get("slots");
+      if (!slots) return;
+
+      slots.inject("sidebar.panellist", function () {
+        return slots.register(
+          {
+            name: "sidebar.panellist",
+            id: "dsh-evo",
+            order: 25,
+            label: "进化中心",
+          },
+          EvoIcon
+        );
+      });
+
+      slots.inject("main", function () {
+        return slots.register(
+          {
+            name: "main",
+            key: "dsh-evo",
+          },
+          EvoWorkbench
+        );
+      });
+
+      slots.inject("plugins.bundle.config", function () {
+        return slots.register(
+          {
+            name: "plugins.bundle.config",
+            key: "dsh-evo-bundle",
+          },
+          EvoWorkbench
+        );
+      });
+    }
+
+    exports.EvoIcon = EvoIcon;
+    exports.EvoWorkbench = EvoWorkbench;
+    exports.inject = inject;
+    exports.apply = apply;
+    return module.exports;
+  },
+});

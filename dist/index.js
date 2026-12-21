@@ -46,6 +46,17 @@ import { MetaOptimizer } from './meta/optimizer.js';
 import { MagpieTierBridge } from './routing/magpie-bridge.js';
 import { EvolutionDashboardServer } from './dashboard/server.js';
 import { resolveEvoRoot, } from './types.js';
+/**
+ * 根 Cordis 插件入口：满足 DSH `dsh-client-modules` 规则，
+ * 让浏览器半侧 `./client`（client.js）能够可靠挂载到模块名等于包名的行上。
+ */
+export const name = 'dsh-evo-bundle';
+export const inject = [];
+export function apply(ctx) {
+    return ctx.effect(() => {
+        return () => { };
+    });
+}
 /** 一键创建完整 P1–P4 运行时实例（默认对接本机 Magpie t2/t1/t0 路由组与 2 档顺手托管） */
 export function createEvoRuntime(evoRoot, flashConfig = {}, magpieConfig = {}) {
     const root = resolveEvoRoot(evoRoot);

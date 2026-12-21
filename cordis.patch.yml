@@ -4,6 +4,11 @@
 # 插件激活顺序由各自导出的 `inject` 依赖声明自动驱动，与条目顺序无关。
 
 - insert:
+    # 根入口行：确保 DSH 桌面端可靠加载本组合包的浏览器半侧 client.js（左侧导航栏「进化中心」）
+    - id: dsh-evo-bundle
+      name: 'dsh-evo-bundle'
+      config: {}
+
     # L0: 不可变安全内核（强制脱敏与 kernel/ 只读守卫）
     - id: evo-kernel
       name: 'dsh-evo-bundle/kernel'
@@ -91,12 +96,12 @@
       config:
         evoRoot: '~/.dsh-evo'
 
-    # L4: Evolution Lineage 本地可视化治理看板（直连 Magpie t2/t1/t0 路由组展示）
+    # L4: Evolution Lineage 本地可视化治理看板与 API（默认随 DSH 启动供左侧「进化中心」调用）
     - id: evo-dashboard
       name: 'dsh-evo-bundle/dashboard'
       config:
         evoRoot: '~/.dsh-evo'
-        autoStart: false
+        autoStart: true
         port: 4318
         magpie:
           gatewayBaseUrl: 'http://127.0.0.1:3425/v1'

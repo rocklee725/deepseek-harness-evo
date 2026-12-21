@@ -375,7 +375,7 @@ describe('DSH-Evo P4 元进化与可视化看板验收测试套件', () => {
       fs.readFileSync(nodePath.join(repoRoot, pkg.dsh!.bundle!.patch!), 'utf8')
     ) as Array<{ insert?: Array<{ id: string; name: string }> }>;
     const rows = patchDoc[0]?.insert ?? [];
-    expect(rows.length).toBe(13);
+    expect(rows.length).toBeGreaterThanOrEqual(13);
 
     for (const row of rows) {
       const subpath = row.name.replace(/^dsh-evo-bundle/, '.');

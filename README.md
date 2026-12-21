@@ -76,16 +76,19 @@ npm test
 
 ## 从 GitHub 安装到 DeepSeek Harness（推荐）
 
-本仓库已包含预编译 `dist/` 产物，DSH 安装时无需运行构建脚本。
+本仓库已包含预编译 `dist/` 产物与原生侧边栏 `client.js`，DSH 安装时无需运行构建脚本。
 
-1. **在 DSH 桌面版「插件」页直接粘贴安装**（推荐使用 40 位 Commit SHA 固定，方便插件管理器后续识别更新）：
+1. **添加到「插件 → 发现」标签页（推荐，以后可一键更新）**：
+   在 DSH 桌面版打开 **插件 → 发现**，点左上角插件源下拉菜单 → **管理索引源…**，添加：
+   ```text
+   https://raw.githubusercontent.com/rocklee725/deepseek-harness-evo/main/index.json
+   ```
+   添加后就能在「发现」页直接搜索、安装和一键更新 **DSH-Evo 进化中心**。
+2. **或直接在「插件 → 已安装 → 添加插件」粘贴 GitHub 地址**：
    ```text
    https://github.com/rocklee725/deepseek-harness-evo.git#<40位提交SHA>
    ```
-2. **或使用 `dsh` 命令行安装**：
-   ```powershell
-   dsh plugin --profile desktop add https://github.com/rocklee725/deepseek-harness-evo.git#<40位提交SHA>
-   ```
+3. 启用后，左侧导航栏（`插件 / 创作 / 自动化任务` 同级）会出现 **「进化中心」**，点击即可使用全新暗色操作台。
 
 所有运行时数据默认保存在独立的 `~/.dsh-evo/` 目录下，不会污染你的业务仓库。
 

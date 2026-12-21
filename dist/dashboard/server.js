@@ -1,11 +1,18 @@
 /**
  * L4 Evolution Lineage 可视化治理看板（零第三方依赖原生 node:http）
- * 仅绑定本地 127.0.0.1，支持查看内核封条、技能血缘、省 Token 统计、一键审批/驳回/回滚与手动巩固。
+ * - 仅绑定本地 127.0.0.1，完整支持 CORS 供 DSH 桌面端左侧栏「进化中心」直连调用
+ * - 端口已被占用（EADDRINUSE）时温和复用已运行实例，避免插件启用失败
+ * - UI 采用 DSH 桌面端同款哑光深炭黑设计体系（12列 Bento + 滑动开关 + 纯下拉选人 + 三标签页）
  */
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as nodePath from 'node:path';
 import { MagpieTierBridge } from '../routing/magpie-bridge.js';
+const CORS_HEADERS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+};
 function renderDashboardHtml() {
     return `<!doctype html>
 <html lang="zh-CN">
@@ -14,100 +21,214 @@ function renderDashboardHtml() {
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>DSH-Evo 进化看板</title>
   <style>
-    :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; }
-    body { margin: 0; background: #0f172a; color: #e2e8f0; }
-    header { display: flex; justify-content: space-between; align-items: center; padding: 20px 28px; border-bottom: 1px solid #1e293b; background: #0b1120; }
-    h1 { margin: 0; font-size: 20px; }
-    .badge { padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }
-    .ok { background: #064e3b; color: #6ee7b7; }
-    .bad { background: #7f1d1d; color: #fca5a5; }
-    main { max-width: 1120px; margin: 0 auto; padding: 24px; display: grid; gap: 20px; }
-    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
-    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 16px; }
-    .card .label { font-size: 13px; color: #94a3b8; margin-bottom: 6px; }
-    .card .value { font-size: 28px; font-weight: 700; color: #f8fafc; }
-    section { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 18px; }
-    h2 { margin: 0 0 12px; font-size: 16px; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #334155; vertical-align: top; }
-    th { color: #94a3b8; font-weight: 600; }
-    button { border: 0; border-radius: 8px; padding: 6px 10px; cursor: pointer; font-size: 12px; font-weight: 600; margin-right: 6px; }
-    .btn-primary { background: #2563eb; color: #fff; }
-    .btn-approve { background: #059669; color: #fff; }
-    .btn-reject { background: #dc2626; color: #fff; }
-    .btn-rollback { background: #d97706; color: #fff; }
-    .btn-level { background: #334155; color: #cbd5e1; }
-    .btn-level.active { background: #0ea5e9; color: #0f172a; }
-    .btn-on { background: #059669; color: #fff; min-width: 78px; }
-    .btn-off { background: #475569; color: #cbd5e1; min-width: 78px; }
-    .roster-row { display: grid; grid-template-columns: 180px 96px 1fr; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid #334155; }
-    .roster-row:last-child { border-bottom: 0; }
-    .roster-select { background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 8px; padding: 8px 10px; font-size: 13px; width: 100%; box-sizing: border-box; cursor: pointer; }
-    .roster-select:disabled { opacity: 0.45; cursor: not-allowed; }
-    pre { background: #0f172a; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 12px; color: #cbd5e1; white-space: pre-wrap; }
-    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #334155; font-size: 12px; }
+    .dsh-evo-root {
+      --dsh-evo-bg: #0d0e11;
+      --dsh-evo-surface: #131418;
+      --dsh-evo-card: #181a20;
+      --dsh-evo-line: rgba(255, 255, 255, 0.08);
+      --dsh-evo-line-strong: rgba(255, 255, 255, 0.14);
+      --dsh-evo-hover: rgba(255, 255, 255, 0.05);
+      --dsh-evo-text: #f3f4f6;
+      --dsh-evo-secondary: #9ca3af;
+      --dsh-evo-muted: #6b7280;
+      --dsh-evo-success: #10b981;
+      --dsh-evo-warning: #f59e0b;
+      --dsh-evo-danger: #ef4444;
+      --dsh-evo-accent: #3b82f6;
+      --dsh-evo-radius: 12px;
+      --dsh-evo-control-radius: 8px;
+      color-scheme: dark;
+      min-height: 100vh;
+      background: var(--dsh-evo-bg);
+      color: var(--dsh-evo-text);
+      font: 400 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    html, body { margin: 0; padding: 0; background: #0d0e11; }
+    .dsh-evo-root *, .dsh-evo-root *::before, .dsh-evo-root *::after { box-sizing: border-box; }
+    .dsh-evo-shell { max-width: 1160px; margin: 0 auto; padding: 24px 28px 40px; display: grid; gap: 20px; }
+    .dsh-evo-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; padding-bottom: 18px; border-bottom: 1px solid var(--dsh-evo-line); }
+    .dsh-evo-title-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .dsh-evo-title { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.01em; color: var(--dsh-evo-text); }
+    .dsh-evo-subtitle { font-size: 12px; color: var(--dsh-evo-muted); margin-top: 2px; }
+    .dsh-evo-seal { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--dsh-evo-line); border-radius: 999px; background: var(--dsh-evo-surface); font-size: 12px; color: var(--dsh-evo-secondary); white-space: nowrap; }
+    .dsh-evo-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .dsh-evo-dot.ok { background: var(--dsh-evo-success); }
+    .dsh-evo-dot.bad { background: var(--dsh-evo-danger); }
+    .dsh-evo-dot.off { background: var(--dsh-evo-muted); }
+    .dsh-evo-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+    .dsh-evo-segmented { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--dsh-evo-line); border-radius: var(--dsh-evo-control-radius); background: var(--dsh-evo-surface); }
+    .dsh-evo-seg-btn { border: 1px solid transparent; background: transparent; color: var(--dsh-evo-secondary); padding: 5px 12px; border-radius: 6px; font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: background .15s, color .15s; }
+    .dsh-evo-seg-btn:hover { background: var(--dsh-evo-hover); color: var(--dsh-evo-text); }
+    .dsh-evo-seg-btn.active { background: var(--dsh-evo-card); border-color: var(--dsh-evo-line-strong); color: var(--dsh-evo-text); font-weight: 650; }
+    .dsh-evo-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 6px 13px; border-radius: var(--dsh-evo-control-radius); border: 1px solid var(--dsh-evo-line); background: var(--dsh-evo-card); color: var(--dsh-evo-text); font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: border-color .15s, background .15s; }
+    .dsh-evo-btn:hover:not(:disabled) { border-color: var(--dsh-evo-line-strong); background: #1f2229; }
+    .dsh-evo-btn.primary { background: var(--dsh-evo-text); color: #0d0e11; border-color: transparent; }
+    .dsh-evo-btn.primary:hover:not(:disabled) { background: #e5e7eb; }
+    .dsh-evo-btn.approve { background: rgba(16,185,129,0.14); color: #34d399; border-color: rgba(16,185,129,0.3); min-height: 28px; padding: 4px 10px; }
+    .dsh-evo-btn.reject { background: rgba(239,68,68,0.12); color: #f87171; border-color: rgba(239,68,68,0.28); min-height: 28px; padding: 4px 10px; }
+    .dsh-evo-btn.rollback { background: rgba(245,158,11,0.14); color: #fbbf24; border-color: rgba(245,158,11,0.32); min-height: 28px; padding: 4px 10px; }
+    .dsh-evo-bento { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; }
+    .dsh-evo-metric { background: var(--dsh-evo-card); border: 1px solid var(--dsh-evo-line); border-radius: var(--dsh-evo-radius); padding: 16px 18px; display: flex; flex-direction: column; justify-content: space-between; min-height: 92px; }
+    .dsh-evo-metric.primary { grid-column: span 6; background: linear-gradient(180deg, #1a1d24 0%, #16181e 100%); min-height: 108px; }
+    .dsh-evo-metric.secondary { grid-column: span 3; }
+    .dsh-evo-metric-label { font-size: 12.5px; color: var(--dsh-evo-secondary); }
+    .dsh-evo-metric-value { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; color: var(--dsh-evo-text); margin-top: 6px; font-variant-numeric: tabular-nums; }
+    .dsh-evo-metric.primary .dsh-evo-metric-value { font-size: 34px; }
+    .dsh-evo-metric-sub { font-size: 11.5px; color: var(--dsh-evo-muted); margin-top: 4px; }
+    .dsh-evo-panel { background: var(--dsh-evo-card); border: 1px solid var(--dsh-evo-line); border-radius: var(--dsh-evo-radius); padding: 18px 20px; }
+    .dsh-evo-section-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+    .dsh-evo-section-title { margin: 0; font-size: 15px; font-weight: 650; color: var(--dsh-evo-text); }
+    .dsh-evo-roster-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dsh-evo-secondary); }
+    .dsh-evo-roster-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .dsh-evo-role-card { background: var(--dsh-evo-surface); border: 1px solid var(--dsh-evo-line); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 12px; transition: border-color .15s, opacity .15s; }
+    .dsh-evo-role-card.off { opacity: 0.62; }
+    .dsh-evo-role-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .dsh-evo-role-name { font-size: 13.5px; font-weight: 650; color: var(--dsh-evo-text); }
+    .dsh-evo-role-desc { font-size: 12px; color: var(--dsh-evo-muted); margin-top: 2px; }
+    .dsh-evo-switch { position: relative; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; color: var(--dsh-evo-secondary); white-space: nowrap; }
+    .dsh-evo-switch-btn { position: relative; width: 36px; height: 20px; border-radius: 999px; border: 1px solid var(--dsh-evo-line-strong); background: #262933; padding: 0; cursor: pointer; transition: background .18s, border-color .18s; }
+    .dsh-evo-switch-btn::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #9ca3af; transition: transform .18s, background .18s; }
+    .dsh-evo-switch-btn.on { background: rgba(16,185,129,0.22); border-color: rgba(16,185,129,0.65); }
+    .dsh-evo-switch-btn.on::after { transform: translateX(16px); background: var(--dsh-evo-success); }
+    .dsh-evo-select { width: 100%; height: 34px; border-radius: 8px; border: 1px solid var(--dsh-evo-line-strong); background: var(--dsh-evo-bg); color: var(--dsh-evo-text); padding: 0 10px; font-size: 12.5px; cursor: pointer; }
+    .dsh-evo-select:disabled { opacity: 0.45; cursor: not-allowed; }
+    .dsh-evo-roster-foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--dsh-evo-line); flex-wrap: wrap; }
+    .dsh-evo-status-msg { font-size: 12px; color: var(--dsh-evo-success); margin-right: auto; }
+    .dsh-evo-tabs { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--dsh-evo-line); border-radius: 9px; background: var(--dsh-evo-surface); margin-bottom: 14px; overflow-x: auto; max-width: 100%; }
+    .dsh-evo-tab { border: 1px solid transparent; background: transparent; color: var(--dsh-evo-secondary); padding: 6px 14px; border-radius: 6px; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+    .dsh-evo-tab:hover { color: var(--dsh-evo-text); background: var(--dsh-evo-hover); }
+    .dsh-evo-tab.active { background: var(--dsh-evo-card); border-color: var(--dsh-evo-line-strong); color: var(--dsh-evo-text); font-weight: 650; }
+    .dsh-evo-table-wrap { overflow-x: auto; }
+    .dsh-evo-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .dsh-evo-table th { text-align: left; padding: 10px 10px; font-size: 12px; font-weight: 600; color: var(--dsh-evo-muted); border-bottom: 1px solid var(--dsh-evo-line); white-space: nowrap; }
+    .dsh-evo-table td { padding: 12px 10px; border-bottom: 1px solid var(--dsh-evo-line); vertical-align: top; color: var(--dsh-evo-text); }
+    .dsh-evo-table tr:last-child td { border-bottom: 0; }
+    .dsh-evo-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--dsh-evo-line); background: var(--dsh-evo-surface); color: var(--dsh-evo-secondary); font-size: 11.5px; white-space: nowrap; }
+    .dsh-evo-empty { padding: 34px 16px; text-align: center; color: var(--dsh-evo-muted); font-size: 13px; }
+    .dsh-evo-report { margin: 0; padding: 16px; border-radius: 10px; border: 1px solid var(--dsh-evo-line); background: var(--dsh-evo-bg); color: #d1d5db; font: 400 12.5px/1.7 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; max-height: 420px; overflow: auto; }
+    @media (max-width: 900px) {
+      .dsh-evo-metric.secondary { grid-column: span 6; }
+      .dsh-evo-roster-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 600px) {
+      .dsh-evo-shell { padding: 16px; }
+      .dsh-evo-metric.primary, .dsh-evo-metric.secondary { grid-column: span 12; }
+    }
   </style>
 </head>
 <body>
-  <header>
-    <h1>DSH-Evo 进化看板（Magpie t2 / t1 / t0 战力放大中心）</h1>
-    <div>
-      <button id="lv1" class="btn-level" onclick="setAutonomy(1)">1档 保守</button>
-      <button id="lv2" class="btn-level" onclick="setAutonomy(2)">2档 顺手托管</button>
-      <button id="lv3" class="btn-level" onclick="setAutonomy(3)">3档 全速</button>
-      <button class="btn-primary" onclick="runDreamer()">立即整理一次</button>
-      <span id="kernelBadge" class="badge ok">检查封条中...</span>
-    </div>
-  </header>
-  <main>
-    <div class="cards" id="metricsCards"></div>
-    <section>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <h2 style="margin:0;">3 岗位排班开关与选人台（想让谁上岗自己选）</h2>
+  <div class="dsh-evo-root">
+    <div class="dsh-evo-shell">
+      <header class="dsh-evo-header">
         <div>
-          <span id="rosterTip" style="font-size:12px;color:#6ee7b7;margin-right:10px;"></span>
-          <button class="btn-level" onclick="refreshGroups()" style="margin-right:6px;">刷新路由组</button>
-          <button class="btn-primary" onclick="saveRoster()">保存排班</button>
+          <div class="dsh-evo-title-group">
+            <h1 class="dsh-evo-title">DSH-Evo 进化看板</h1>
+            <span id="kernelBadge" class="dsh-evo-seal"><span class="dsh-evo-dot ok"></span>检查封条中…</span>
+          </div>
+          <div class="dsh-evo-subtitle">弱模型战力放大 · Magpie 路由排班 · 越用越省 Token</div>
         </div>
-      </div>
-      <div id="routingBox" style="font-size:12px;color:#94a3b8;margin-bottom:8px;"></div>
-      <div id="rosterPanel">
-        <div class="roster-row">
-          <div><b>日常干活主力</b><div style="font-size:12px;color:#94a3b8;">95% 日常任务与压缩</div></div>
-          <button id="sw-dailyWorker" class="btn-on" onclick="toggleRole('dailyWorker')">已上岗</button>
-          <select id="mdl-dailyWorker" class="roster-select"></select>
+        <div class="dsh-evo-header-actions">
+          <div class="dsh-evo-segmented" role="group" aria-label="进化放权档位">
+            <button id="lv1" class="dsh-evo-seg-btn" onclick="setAutonomy(1)">1档 保守</button>
+            <button id="lv2" class="dsh-evo-seg-btn" onclick="setAutonomy(2)">2档 顺手托管</button>
+            <button id="lv3" class="dsh-evo-seg-btn" onclick="setAutonomy(3)">3档 全速</button>
+          </div>
+          <button id="dreamerBtn" class="dsh-evo-btn" onclick="runDreamer()">立即整理</button>
         </div>
-        <div class="roster-row">
-          <div><b>2号 红队考官</b><div style="font-size:12px;color:#94a3b8;">异构挑刺把关与降级备援</div></div>
-          <button id="sw-auditor" class="btn-on" onclick="toggleRole('auditor')">已上岗</button>
-          <select id="mdl-auditor" class="roster-select"></select>
+      </header>
+
+      <div class="dsh-evo-bento" id="metricsCards"></div>
+
+      <section class="dsh-evo-panel">
+        <div class="dsh-evo-section-head">
+          <h2 class="dsh-evo-section-title">3 岗位排班开关与选人台</h2>
+          <div class="dsh-evo-roster-meta">
+            <span id="gwDot" class="dsh-evo-dot off"></span>
+            <span id="routingBox">正在同步 Magpie 路由组…</span>
+          </div>
         </div>
-        <div class="roster-row">
-          <div><b>1号 顶级救场</b><div style="font-size:12px;color:#94a3b8;">卡壳微剂量救急与高危终审</div></div>
-          <button id="sw-escalation" class="btn-on" onclick="toggleRole('escalation')">已上岗</button>
-          <select id="mdl-escalation" class="roster-select"></select>
+        <div class="dsh-evo-roster-grid">
+          <div id="card-dailyWorker" class="dsh-evo-role-card">
+            <div class="dsh-evo-role-top">
+              <div>
+                <div class="dsh-evo-role-name">日常干活主力</div>
+                <div class="dsh-evo-role-desc">95% 日常任务与压缩</div>
+              </div>
+              <div class="dsh-evo-switch" onclick="toggleRole('dailyWorker')">
+                <span id="txt-dailyWorker">已上岗</span>
+                <button type="button" role="switch" id="sw-dailyWorker" class="dsh-evo-switch-btn on" aria-checked="true" aria-label="启用日常干活主力"></button>
+              </div>
+            </div>
+            <select id="mdl-dailyWorker" class="dsh-evo-select" aria-label="日常干活主力路由组"></select>
+          </div>
+
+          <div id="card-auditor" class="dsh-evo-role-card">
+            <div class="dsh-evo-role-top">
+              <div>
+                <div class="dsh-evo-role-name">2号 红队考官</div>
+                <div class="dsh-evo-role-desc">异构挑刺把关与降级备援</div>
+              </div>
+              <div class="dsh-evo-switch" onclick="toggleRole('auditor')">
+                <span id="txt-auditor">已上岗</span>
+                <button type="button" role="switch" id="sw-auditor" class="dsh-evo-switch-btn on" aria-checked="true" aria-label="启用2号红队考官"></button>
+              </div>
+            </div>
+            <select id="mdl-auditor" class="dsh-evo-select" aria-label="2号红队考官路由组"></select>
+          </div>
+
+          <div id="card-escalation" class="dsh-evo-role-card">
+            <div class="dsh-evo-role-top">
+              <div>
+                <div class="dsh-evo-role-name">1号 顶级救场</div>
+                <div class="dsh-evo-role-desc">卡壳微剂量救急与高危终审</div>
+              </div>
+              <div class="dsh-evo-switch" onclick="toggleRole('escalation')">
+                <span id="txt-escalation">已上岗</span>
+                <button type="button" role="switch" id="sw-escalation" class="dsh-evo-switch-btn on" aria-checked="true" aria-label="启用1号顶级救场"></button>
+              </div>
+            </div>
+            <select id="mdl-escalation" class="dsh-evo-select" aria-label="1号顶级救场路由组"></select>
+          </div>
         </div>
-      </div>
-    </section>
-    <section>
-      <h2>进化提案与一键审批 / 回滚</h2>
-      <table>
-        <thead><tr><th>提案ID</th><th>层级</th><th>目标</th><th>状态</th><th>说明与审计</th><th>操作</th></tr></thead>
-        <tbody id="proposalRows"></tbody>
-      </table>
-    </section>
-    <section>
-      <h2>技能手册与血缘追踪</h2>
-      <table>
-        <thead><tr><th>技能ID</th><th>名称</th><th>版本</th><th>命中次数</th><th>成功率</th><th>来源轨迹</th><th>已编译插件</th></tr></thead>
-        <tbody id="skillRows"></tbody>
-      </table>
-    </section>
-    <section>
-      <h2>最新《每日进化战报》</h2>
-      <pre id="reportBox">暂无战报</pre>
-    </section>
-  </main>
+        <div class="dsh-evo-roster-foot">
+          <span id="rosterTip" class="dsh-evo-status-msg" role="status"></span>
+          <button class="dsh-evo-btn" onclick="refreshGroups()">刷新路由组</button>
+          <button class="dsh-evo-btn primary" onclick="saveRoster()">保存排班</button>
+        </div>
+      </section>
+
+      <section class="dsh-evo-panel">
+        <div class="dsh-evo-tabs" role="tablist">
+          <button id="tab-proposals" class="dsh-evo-tab active" role="tab" aria-selected="true" onclick="switchTab('proposals')">进化提案与审批</button>
+          <button id="tab-skills" class="dsh-evo-tab" role="tab" aria-selected="false" onclick="switchTab('skills')">技能手册与血缘</button>
+          <button id="tab-reports" class="dsh-evo-tab" role="tab" aria-selected="false" onclick="switchTab('reports')">每日进化战报</button>
+        </div>
+
+        <div id="pane-proposals" role="tabpanel">
+          <div class="dsh-evo-table-wrap">
+            <table class="dsh-evo-table">
+              <thead><tr><th>提案</th><th>层级</th><th>目标</th><th>状态</th><th>说明与审计</th><th>操作</th></tr></thead>
+              <tbody id="proposalRows"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="pane-skills" role="tabpanel" hidden>
+          <div class="dsh-evo-table-wrap">
+            <table class="dsh-evo-table">
+              <thead><tr><th>技能ID</th><th>名称</th><th>版本</th><th>命中</th><th>成功率</th><th>来源轨迹</th><th>已编译插件</th></tr></thead>
+              <tbody id="skillRows"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="pane-reports" role="tabpanel" hidden>
+          <pre id="reportBox" class="dsh-evo-report">今日战报尚未生成，点击右上角「立即整理」即可生成。</pre>
+        </div>
+      </section>
+    </div>
+  </div>
+
   <script>
     let currentRoster = null;
     let currentGroups = [];
@@ -119,8 +240,23 @@ function renderDashboardHtml() {
       'group/pojia': 'group/pojia — POJIA（纯国内免费优先）',
       'group/locmodel': 'group/locmodel — 本地当前模型',
     };
+    const STATUS_LABELS = {
+      draft: '草稿', replaying: '模拟考中', auditing: '审计中',
+      awaiting_human: '待你批准', canary: '灰度试跑', promoted: '已生效',
+      rolled_back: '已撤回', rejected: '已拦截',
+    };
     function esc(s) {
       return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+    function switchTab(tab) {
+      ['proposals', 'skills', 'reports'].forEach(t => {
+        const active = t === tab;
+        const btn = document.getElementById('tab-' + t);
+        const pane = document.getElementById('pane-' + t);
+        btn.className = 'dsh-evo-tab' + (active ? ' active' : '');
+        btn.setAttribute('aria-selected', String(active));
+        pane.hidden = !active;
+      });
     }
     function renderRoster(roster, models) {
       currentRoster = roster;
@@ -128,10 +264,14 @@ function renderDashboardHtml() {
       ['dailyWorker', 'auditor', 'escalation'].forEach(role => {
         const item = roster[role];
         if (!item) return;
-        const btn = document.getElementById('sw-' + role);
+        const card = document.getElementById('card-' + role);
+        const sw = document.getElementById('sw-' + role);
+        const txt = document.getElementById('txt-' + role);
         const sel = document.getElementById('mdl-' + role);
-        btn.className = item.enabled ? 'btn-on' : 'btn-off';
-        btn.textContent = item.enabled ? '已上岗' : '已休息';
+        card.className = 'dsh-evo-role-card' + (item.enabled ? '' : ' off');
+        sw.className = 'dsh-evo-switch-btn' + (item.enabled ? ' on' : '');
+        sw.setAttribute('aria-checked', String(item.enabled));
+        txt.textContent = item.enabled ? '已上岗' : '已休息';
         const opts = Array.from(new Set([...(currentGroups || []), item.model]));
         sel.innerHTML = opts.map(m =>
           '<option value="'+esc(m)+'">'+esc(GROUP_LABELS[m] || m)+'</option>'
@@ -142,21 +282,35 @@ function renderDashboardHtml() {
     }
     function toggleRole(role) {
       if (!currentRoster || !currentRoster[role]) return;
-      currentRoster[role].enabled = !currentRoster[role].enabled;
       ['dailyWorker', 'auditor', 'escalation'].forEach(r => {
         const sel = document.getElementById('mdl-' + r);
         if (sel && sel.value) currentRoster[r].model = sel.value;
       });
+      currentRoster[role].enabled = !currentRoster[role].enabled;
       renderRoster(currentRoster, currentGroups);
+    }
+    function updateGwStatus(rData) {
+      const dot = document.getElementById('gwDot');
+      const box = document.getElementById('routingBox');
+      if (!rData) return;
+      dot.className = 'dsh-evo-dot ' + (rData.gatewayReachable ? 'ok' : 'off');
+      box.textContent = rData.gatewayReachable
+        ? 'Magpie 网关在线 · 关掉岗位即彻底停调（0 花费）'
+        : 'Magpie 网关离线 · 显示内置路由组';
     }
     async function refreshGroups() {
       const rRes = await fetch('/api/routing');
       if (rRes.ok) {
         const rData = await rRes.json();
-        const statusText = rData.gatewayReachable ? 'Magpie 网关在线（已同步最新路由组）' : 'Magpie 网关离线（显示内置路由组）';
-        document.getElementById('routingBox').textContent = '当前网关：' + rData.roster.gatewayBaseUrl + ' ｜ ' + statusText + '（关掉的岗位彻底不发请求，0 花费）';
+        updateGwStatus(rData);
         renderRoster(currentRoster || rData.roster, rData.availableModels || []);
+        showTip('已同步最新 Magpie 路由组');
       }
+    }
+    function showTip(msg) {
+      const tip = document.getElementById('rosterTip');
+      tip.textContent = msg;
+      setTimeout(() => { if (tip.textContent === msg) tip.textContent = ''; }, 2600);
     }
     async function saveRoster() {
       if (!currentRoster) return;
@@ -171,10 +325,10 @@ function renderDashboardHtml() {
         body: JSON.stringify(payload),
       });
       if (res.ok) {
-        const tip = document.getElementById('rosterTip');
-        tip.textContent = '已保存并生效';
-        setTimeout(() => { tip.textContent = ''; }, 2500);
+        showTip('排班已保存并生效');
         await load();
+      } else {
+        showTip('保存失败，请重试');
       }
     }
     async function load() {
@@ -182,53 +336,63 @@ function renderDashboardHtml() {
       const data = await res.json();
       const rData = rRes.ok ? await rRes.json() : null;
       const badge = document.getElementById('kernelBadge');
-      badge.className = 'badge ' + (data.kernelIntegrity.valid ? 'ok' : 'bad');
-      badge.textContent = data.kernelIntegrity.valid ? '安全封条完好' : '警告：安全封条被改动';
+      badge.innerHTML = '<span class="dsh-evo-dot ' + (data.kernelIntegrity.valid ? 'ok' : 'bad') + '"></span>' +
+        (data.kernelIntegrity.valid ? '安全封条完好' : '警告：安全封条被改动');
       [1,2,3].forEach(lv => {
         const b = document.getElementById('lv' + lv);
-        if (b) b.className = 'btn-level' + (data.autonomyLevel === lv ? ' active' : '');
+        if (b) b.className = 'dsh-evo-seg-btn' + (data.autonomyLevel === lv ? ' active' : '');
       });
+      if (rData) updateGwStatus(rData);
       if (data.roster) {
-        const gwText = rData ? (rData.gatewayReachable ? 'Magpie 网关在线（已同步最新路由组）' : 'Magpie 网关离线（显示内置路由组）') : '';
-        document.getElementById('routingBox').textContent = '当前网关：' + data.roster.gatewayBaseUrl + (gwText ? ' ｜ ' + gwText : '') + '（关掉的岗位彻底不发请求，0 花费）';
         renderRoster(data.roster, (rData && rData.availableModels) || data.availableModels || []);
       }
       const m = data.metrics;
       document.getElementById('metricsCards').innerHTML = [
-        ['活跃技能手册', m.activeSkills + ' 本'],
-        ['已打包小程序', m.compiledPlugins + ' 个'],
-        ['疫苗拦坑/修正', m.totalVaccineInterventions + ' 次'],
-        ['预估省下 Token', m.estimatedTokensSaved.toLocaleString()],
-        ['微剂量借脑次数', m.teacherEscalations + ' 次'],
-        ['今日剩余预算', m.budgetRemaining.toLocaleString()],
-      ].map(([l,v]) => '<div class="card"><div class="label">'+esc(l)+'</div><div class="value">'+esc(v)+'</div></div>').join('');
+        ['primary', '预估省下 Token', m.estimatedTokensSaved.toLocaleString(), '靠技能复用、避坑修正与编译插件累计节约'],
+        ['primary', '活跃技能手册', m.activeSkills + ' 本', '平时仅加载精简目录，命中时按需展开'],
+        ['secondary', '已打包小程序', m.compiledPlugins + ' 个', '多步经验固化'],
+        ['secondary', '疫苗拦坑 / 修正', m.totalVaccineInterventions + ' 次', '避免无效重试'],
+        ['secondary', '微剂量借脑', m.teacherEscalations + ' 次', '卡壳单步破局'],
+        ['secondary', '今日剩余预算', m.budgetRemaining.toLocaleString(), '防进化烧钱闸门'],
+      ].map(([cls, l, v, sub]) =>
+        '<div class="dsh-evo-metric '+cls+'"><div class="dsh-evo-metric-label">'+esc(l)+'</div><div class="dsh-evo-metric-value">'+esc(v)+'</div><div class="dsh-evo-metric-sub">'+esc(sub)+'</div></div>'
+      ).join('');
 
       document.getElementById('proposalRows').innerHTML = data.proposals.map(p => {
         const btns = [];
         if (p.lifecycle === 'awaiting_human' || p.lifecycle === 'auditing') {
-          btns.push('<button class="btn-approve" onclick="act(\\''+esc(p.proposalId)+'\\',\\'approve\\')">批准</button>');
-          btns.push('<button class="btn-reject" onclick="act(\\''+esc(p.proposalId)+'\\',\\'reject\\')">驳回</button>');
+          btns.push('<button class="dsh-evo-btn approve" onclick="act(\\''+esc(p.proposalId)+'\\',\\'approve\\')">批准</button>');
+          btns.push('<button class="dsh-evo-btn reject" onclick="act(\\''+esc(p.proposalId)+'\\',\\'reject\\')">驳回</button>');
         }
         if ((p.lifecycle === 'promoted' || p.lifecycle === 'canary') && p.rollbackPointer) {
-          btns.push('<button class="btn-rollback" onclick="act(\\''+esc(p.proposalId)+'\\',\\'rollback\\')">一键撤回</button>');
+          btns.push('<button class="dsh-evo-btn rollback" onclick="act(\\''+esc(p.proposalId)+'\\',\\'rollback\\')">一键撤回</button>');
         }
-        const audit = p.auditResult ? ('审稿:'+esc(p.auditResult.reviewerModelId)+'('+esc(p.auditResult.verdict)+')') : '未审计';
-        return '<tr><td>'+esc(p.proposalId)+'</td><td><span class="pill">'+esc(p.targetLayer)+'</span></td><td>'+esc(p.targetId)+'</td><td>'+esc(p.lifecycle)+'</td><td>'+esc(p.rationale)+'<br/>'+audit+'</td><td>'+btns.join('')+'</td></tr>';
-      }).join('') || '<tr><td colspan="6">暂无提案</td></tr>';
+        const audit = p.auditResult ? ('审稿: '+esc(p.auditResult.reviewerModelId)+' ('+esc(p.auditResult.verdict)+')') : '未审计';
+        return '<tr><td><code>'+esc(p.proposalId)+'</code></td><td><span class="dsh-evo-pill">'+esc(p.targetLayer)+'</span></td><td>'+esc(p.targetId)+'</td><td><span class="dsh-evo-pill">'+esc(STATUS_LABELS[p.lifecycle] || p.lifecycle)+'</span></td><td>'+esc(p.rationale)+'<div style="font-size:11.5px;color:#6b7280;margin-top:4px;">'+audit+'</div></td><td style="white-space:nowrap;">'+btns.join(' ')+'</td></tr>';
+      }).join('') || '<tr><td colspan="6" class="dsh-evo-empty">暂无待处理进化提案，日常使用中系统会自动沉淀并提交。</td></tr>';
 
       document.getElementById('skillRows').innerHTML = data.skills.map(s =>
-        '<tr><td>'+esc(s.id)+'</td><td>'+esc(s.name)+'</td><td>'+esc(s.version)+'</td><td>'+esc(s.hitCount)+'</td><td>'+Math.round((s.successRate||0)*100)+'%</td><td>'+esc((s.lineageTrajectoryIds||[]).join(', '))+'</td><td>'+esc(s.compiledPluginId||'-')+'</td></tr>'
-      ).join('') || '<tr><td colspan="7">暂无技能</td></tr>';
+        '<tr><td><code>'+esc(s.id)+'</code></td><td>'+esc(s.name)+'</td><td><span class="dsh-evo-pill">v'+esc(s.version)+'</span></td><td>'+esc(s.hitCount)+'</td><td>'+Math.round((s.successRate||0)*100)+'%</td><td style="color:#9ca3af;font-size:12px;">'+esc((s.lineageTrajectoryIds||[]).join(', ') || '—')+'</td><td>'+esc(s.compiledPluginId||'—')+'</td></tr>'
+      ).join('') || '<tr><td colspan="7" class="dsh-evo-empty">暂无技能手册记录，完成 3 次相似任务后会自动沉淀第一本手册。</td></tr>';
 
-      document.getElementById('reportBox').textContent = data.reports.length ? data.reports[0] : '暂无战报';
+      document.getElementById('reportBox').textContent = data.reports.length ? data.reports[0] : '今日战报尚未生成，点击右上角「立即整理」即可生成。';
     }
     async function act(id, action) {
       await fetch('/api/proposals/' + encodeURIComponent(id) + '/' + action, { method: 'POST' });
       await load();
     }
     async function runDreamer() {
-      await fetch('/api/dreamer/run', { method: 'POST' });
-      await load();
+      const btn = document.getElementById('dreamerBtn');
+      btn.textContent = '整理中…';
+      btn.disabled = true;
+      try {
+        await fetch('/api/dreamer/run', { method: 'POST' });
+        await load();
+        switchTab('reports');
+      } finally {
+        btn.textContent = '立即整理';
+        btn.disabled = false;
+      }
     }
     async function setAutonomy(level) {
       await fetch('/api/autonomy', {
@@ -272,7 +436,6 @@ export class EvolutionDashboardServer {
         const compiledPlugins = activeSkills.filter((s) => Boolean(s.compiledPluginId)).length;
         const vacStats = this.vaccine.getStats();
         const totalVaccineInterventions = vacStats.totalBlocked + vacStats.totalRewritten;
-        // 保守估算累计节省 Token：每次技能命中 ~900 + 每次疫苗拦截/改写 ~600 + 每个编译插件 ~3500
         const skillHits = activeSkills.reduce((sum, s) => sum + s.hitCount, 0);
         const estimatedTokensSaved = skillHits * 900 + totalVaccineInterventions * 600 + compiledPlugins * 3500;
         const budgetProbe = this.flashBooster.consumeEvolutionBudget(0);
@@ -320,7 +483,10 @@ export class EvolutionDashboardServer {
         };
     }
     sendJson(res, status, body) {
-        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(status, {
+            ...CORS_HEADERS,
+            'Content-Type': 'application/json; charset=utf-8',
+        });
         res.end(JSON.stringify(body));
     }
     async start(port = 0) {
@@ -332,34 +498,22 @@ export class EvolutionDashboardServer {
             try {
                 const url = new URL(req.url ?? '/', 'http://127.0.0.1');
                 const method = req.method ?? 'GET';
+                if (method === 'OPTIONS') {
+                    res.writeHead(204, CORS_HEADERS);
+                    res.end();
+                    return;
+                }
                 if (method === 'GET' && url.pathname === '/') {
-                    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                    res.writeHead(200, {
+                        ...CORS_HEADERS,
+                        'Content-Type': 'text/html; charset=utf-8',
+                    });
                     res.end(renderDashboardHtml());
                     return;
                 }
                 if (method === 'GET' && url.pathname === '/api/overview') {
                     this.sendJson(res, 200, this.buildOverview());
                     return;
-                }
-                const actionMatch = /^\/api\/proposals\/([^/]+)\/(approve|reject|rollback)$/.exec(url.pathname);
-                if (method === 'POST' && actionMatch) {
-                    const proposalId = decodeURIComponent(actionMatch[1] ?? '');
-                    const action = actionMatch[2];
-                    if (action === 'approve') {
-                        const updated = this.gatekeeper.approveProposalByHuman(proposalId);
-                        this.sendJson(res, 200, updated);
-                        return;
-                    }
-                    if (action === 'reject') {
-                        const updated = this.gatekeeper.rejectProposalByHuman(proposalId);
-                        this.sendJson(res, 200, updated);
-                        return;
-                    }
-                    if (action === 'rollback') {
-                        const updated = this.gatekeeper.rollback(proposalId, '看板手动一键回滚');
-                        this.sendJson(res, 200, updated);
-                        return;
-                    }
                 }
                 if (method === 'GET' && url.pathname === '/api/routing') {
                     this.magpieBridge
@@ -418,6 +572,26 @@ export class EvolutionDashboardServer {
                     });
                     return;
                 }
+                const actionMatch = /^\/api\/proposals\/([^/]+)\/(approve|reject|rollback)$/.exec(url.pathname);
+                if (method === 'POST' && actionMatch) {
+                    const proposalId = decodeURIComponent(actionMatch[1] ?? '');
+                    const action = actionMatch[2];
+                    if (action === 'approve') {
+                        const updated = this.gatekeeper.approveProposalByHuman(proposalId);
+                        this.sendJson(res, 200, updated);
+                        return;
+                    }
+                    if (action === 'reject') {
+                        const updated = this.gatekeeper.rejectProposalByHuman(proposalId);
+                        this.sendJson(res, 200, updated);
+                        return;
+                    }
+                    if (action === 'rollback') {
+                        const updated = this.gatekeeper.rollback(proposalId, '看板手动一键回滚');
+                        this.sendJson(res, 200, updated);
+                        return;
+                    }
+                }
                 if (method === 'POST' && url.pathname === '/api/dreamer/run') {
                     if (!this.dreamer) {
                         this.sendJson(res, 404, { error: 'Dreamer 未挂载' });
@@ -435,10 +609,19 @@ export class EvolutionDashboardServer {
                 });
             }
         });
-        await new Promise((resolve, reject) => {
-            server.once('error', reject);
-            server.listen(port, '127.0.0.1', () => resolve());
-        });
+        try {
+            await new Promise((resolve, reject) => {
+                server.once('error', reject);
+                server.listen(port, '127.0.0.1', () => resolve());
+            });
+        }
+        catch (err) {
+            const code = err?.code;
+            if (code === 'EADDRINUSE' && port !== 0) {
+                return { url: `http://127.0.0.1:${port}`, port };
+            }
+            throw err;
+        }
         this.server = server;
         const addr = server.address();
         return { url: `http://127.0.0.1:${addr.port}`, port: addr.port };

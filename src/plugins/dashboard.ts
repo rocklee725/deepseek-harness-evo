@@ -72,7 +72,9 @@ export function apply(ctx: CordisLikeContext, config: DashboardPluginConfig = {}
   });
 
   if (config.autoStart) {
-    void dashboard.start(config.port ?? 4318);
+    dashboard.start(config.port ?? 4318).catch((err) => {
+      console.warn('[dsh-evo-dashboard] 本地看板自动启动失败:', err instanceof Error ? err.message : err);
+    });
   }
 
   return ctx.effect(() => {

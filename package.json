@@ -1,7 +1,7 @@
 {
   "name": "dsh-evo-bundle",
-  "version": "0.1.1",
-  "description": "DeepSeek Harness (dsh) self-evolving plugin bundle with Weak-Model-First (DeepSeek-V4.1-Flash) cost optimization.",
+  "version": "0.2.0",
+  "description": "DeepSeek Harness (dsh) self-evolving plugin bundle with Weak-Model-First (DeepSeek-V4.1-Flash) cost optimization, Magpie t2/t1/t0 roster, and native sidebar workbench.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -10,11 +10,35 @@
   },
   "homepage": "https://github.com/rocklee725/deepseek-harness-evo",
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.5.0",
+    "dsh": ">=0.2.1-rc.1"
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4 <5",
+    "react": ">=18.2 <19",
+    "react-dom": ">=18.2 <19"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
     }
   },
   "exports": {
@@ -74,11 +98,14 @@
       "types": "./dist/plugins/dashboard.d.ts",
       "default": "./dist/plugins/dashboard.js"
     },
+    "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
+    "client.js",
+    "index.json",
     "cordis.patch.yml",
     "README.md",
     "package.json"

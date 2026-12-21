@@ -34,7 +34,9 @@ export function apply(ctx, config = {}) {
         magpieBridge,
     });
     if (config.autoStart) {
-        void dashboard.start(config.port ?? 4318);
+        dashboard.start(config.port ?? 4318).catch((err) => {
+            console.warn('[dsh-evo-dashboard] 本地看板自动启动失败:', err instanceof Error ? err.message : err);
+        });
     }
     return ctx.effect(() => {
         if (typeof ctx.provide === 'function')
