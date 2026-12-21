@@ -1,6 +1,6 @@
 {
   "name": "dsh-evo-bundle",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "DeepSeek Harness (dsh) self-evolving plugin bundle with Weak-Model-First (DeepSeek-V4.1-Flash) cost optimization, Magpie t2/t1/t0 roster, and native sidebar workbench.",
   "type": "module",
   "license": "MIT",
@@ -97,6 +97,10 @@
     "./dashboard": {
       "types": "./dist/plugins/dashboard.d.ts",
       "default": "./dist/plugins/dashboard.js"
+    },
+    "./live-bridge": {
+      "types": "./dist/plugins/live-bridge.d.ts",
+      "default": "./dist/plugins/live-bridge.js"
     },
     "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",

@@ -21,15 +21,67 @@ export function apply(ctx: CordisLikeContext, config: EvoRootConfig = {}): Dispo
     if (typeof ctx.set === 'function') ctx.set('evoTrajectory', store);
     else ctx.evoTrajectory = store;
 
-    // 监听 DSH 标准 session/event，自动归档为脱敏后的 Append-Only 轨迹
-    const offSessionEvent = ctx.on('session/event', (payload: Record<string, unknown>) => {
-      const sessionId =
-        typeof payload?.sessionId === 'string' ? payload.sessionId : 'default-session';
-      store.append({
-        sessionId,
-        kind: 'user/message',
-        payload,
-      });
+    // 监听 DSH 标准 session/event（兼容真实 2 参数 (session, event) 与旧 1 参数 payload 格式）
+    const offSessionEvent = ctx.on('session/event', (sessionOrPayload: unknown, maybeEvent?: unknown) => {
+      try {
+        const isTwoArg = maybeEvent !== undefined;
+        const sessionObj = (isTwoArg && sessionOrPayload && typeof sessionOrPayload === 'object'
+          ? sessionOrPayload
+          : undefined) as Record<string, unknown> | undefined;
+        const eventObj = ((isTwoArg ? maybeEvent : sessionOrPayload) &&
+        typeof (isTwoArg ? maybeEvent : sessionOrPayload) === 'object'
+          ? (isTwoArg ? maybeEvent : sessionOrPayload)
+          : {}) as Record<string, unknown>;
+
+        const sessionId =
+          typeof sessionObj?.id === 'string' && sessionObj.id
+            ? sessionObj.id
+            : typeof eventObj.sessionId === 'string' && eventObj.sessionId
+              ? eventObj.sessionId
+              : 'default-session';
+
+        const eventType = typeof eventObj.type === 'string' ? eventObj.type : 'user/message';
+        const allowedKinds = new Set([
+          'session/start',
+          'prompt/system',
+          'user/message',
+          'user/interrupt',
+          'assistant/reasoning',
+          'assistant/message',
+          'tool/before',
+          'tool/after',
+          'tool/blocked_by_vaccine',
+          'skill/loaded',
+          'git/diff_captured',
+          'session/end',
+        ]);
+        const kind = (allowedKinds.has(eventType) ? eventType : 'user/message') as
+          | 'session/start'
+          | 'prompt/system'
+          | 'user/message'
+          | 'user/interrupt'
+          | 'assistant/reasoning'
+          | 'assistant/message'
+          | 'tool/before'
+          | 'tool/after'
+          | 'tool/blocked_by_vaccine'
+          | 'skill/loaded'
+          | 'git/diff_captured'
+          | 'session/end';
+
+        const payload =
+          isTwoArg && eventObj.data && typeof eventObj.data === 'object'
+            ? { type: eventType, ...(eventObj.data as Record<string, unknown>) }
+            : eventObj;
+
+        store.append({
+          sessionId,
+          kind,
+          payload,
+        });
+      } catch {
+        // 避免轨迹记录异常影响真实对话流程
+      }
     });
 
     const offInterrupt = ctx.on('user/interrupt', (payload: Record<string, unknown>) => {

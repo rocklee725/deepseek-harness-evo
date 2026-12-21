@@ -6,6 +6,7 @@ export { ImmutableKernelGuard, KernelViolationError, SecretRedactor } from './ke
 export { ImmutableKernelLock, KernelTamperError } from './kernel/lock.js';
 export { TrajectoryStore } from './trajectory/store.js';
 export { SkillLoopManager } from './skill-loop/manager.js';
+export { EvoNotebookStore, PROJECT_MEMORY_CHAR_LIMIT, USER_MEMORY_CHAR_LIMIT, slugifyProjectId } from './memory/notebook.js';
 export { MemoryStore, UserModelStore } from './memory/store.js';
 export { DEFAULT_FLASH_BOOSTER_CONFIG, FlashBooster } from './flash-booster/booster.js';
 export { DEFAULT_SIGNAL_WEIGHTS, TelemetryCollector } from './telemetry/collector.js';
@@ -30,10 +31,12 @@ export * as gatekeeperPlugin from './plugins/gatekeeper.js';
 export * as dreamerPlugin from './plugins/dreamer.js';
 export * as metaOptimizerPlugin from './plugins/meta-optimizer.js';
 export * as dashboardPlugin from './plugins/dashboard.js';
+export * as liveBridgePlugin from './plugins/live-bridge.js';
 import { ImmutableKernelGuard, SecretRedactor } from './kernel/redact.js';
 import { ImmutableKernelLock } from './kernel/lock.js';
 import { TrajectoryStore } from './trajectory/store.js';
 import { SkillLoopManager } from './skill-loop/manager.js';
+import { EvoNotebookStore } from './memory/notebook.js';
 import { MemoryStore, UserModelStore } from './memory/store.js';
 import { FlashBooster } from './flash-booster/booster.js';
 import { TelemetryCollector } from './telemetry/collector.js';
@@ -67,6 +70,7 @@ export function createEvoRuntime(evoRoot, flashConfig = {}, magpieConfig = {}) {
     const trajectory = new TrajectoryStore(root, redactor);
     const skills = new SkillLoopManager(root, trajectory, redactor);
     const memory = new MemoryStore(root, redactor);
+    const notebook = new EvoNotebookStore(root, redactor);
     const userModel = new UserModelStore(root, redactor);
     const flashBooster = new FlashBooster(root, flashConfig);
     const telemetry = new TelemetryCollector(root, {
@@ -107,6 +111,7 @@ export function createEvoRuntime(evoRoot, flashConfig = {}, magpieConfig = {}) {
         gatekeeper,
         dreamer,
         magpieBridge,
+        notebook,
     });
     return {
         evoRoot: root,
@@ -116,6 +121,7 @@ export function createEvoRuntime(evoRoot, flashConfig = {}, magpieConfig = {}) {
         trajectory,
         skills,
         memory,
+        notebook,
         userModel,
         flashBooster,
         telemetry,

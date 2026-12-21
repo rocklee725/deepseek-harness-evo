@@ -7,6 +7,8 @@
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as nodePath from 'node:path';
+import { EvoNotebookStore } from '../memory/notebook.js';
+import { readLiveStats } from '../plugins/live-bridge.js';
 import { MagpieTierBridge } from '../routing/magpie-bridge.js';
 const CORS_HEADERS = {
     'Access-Control-Allow-Origin': '*',
@@ -106,9 +108,14 @@ function renderDashboardHtml() {
     .dsh-evo-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--dsh-evo-line); background: var(--dsh-evo-surface); color: var(--dsh-evo-secondary); font-size: 11.5px; white-space: nowrap; }
     .dsh-evo-empty { padding: 34px 16px; text-align: center; color: var(--dsh-evo-muted); font-size: 13px; }
     .dsh-evo-report { margin: 0; padding: 16px; border-radius: 10px; border: 1px solid var(--dsh-evo-line); background: var(--dsh-evo-bg); color: #d1d5db; font: 400 12.5px/1.7 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; max-height: 420px; overflow: auto; }
+    .dsh-evo-mem-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .dsh-evo-mem-card { background: var(--dsh-evo-surface); border: 1px solid var(--dsh-evo-line); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .dsh-evo-mem-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .dsh-evo-mem-count { font-size: 12px; color: var(--dsh-evo-muted); font-variant-numeric: tabular-nums; }
+    .dsh-evo-textarea { width: 100%; min-height: 220px; resize: vertical; border-radius: 8px; border: 1px solid var(--dsh-evo-line-strong); background: var(--dsh-evo-bg); color: var(--dsh-evo-text); padding: 10px 12px; font: 400 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
     @media (max-width: 900px) {
       .dsh-evo-metric.secondary { grid-column: span 6; }
-      .dsh-evo-roster-grid { grid-template-columns: 1fr; }
+      .dsh-evo-roster-grid, .dsh-evo-mem-grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 600px) {
       .dsh-evo-shell { padding: 16px; }
@@ -202,6 +209,7 @@ function renderDashboardHtml() {
           <button id="tab-proposals" class="dsh-evo-tab active" role="tab" aria-selected="true" onclick="switchTab('proposals')">进化提案与审批</button>
           <button id="tab-skills" class="dsh-evo-tab" role="tab" aria-selected="false" onclick="switchTab('skills')">技能手册与血缘</button>
           <button id="tab-reports" class="dsh-evo-tab" role="tab" aria-selected="false" onclick="switchTab('reports')">每日进化战报</button>
+          <button id="tab-memory" class="dsh-evo-tab" role="tab" aria-selected="false" onclick="switchTab('memory')">记忆本（USER / 项目）</button>
         </div>
 
         <div id="pane-proposals" role="tabpanel">
@@ -225,6 +233,44 @@ function renderDashboardHtml() {
         <div id="pane-reports" role="tabpanel" hidden>
           <pre id="reportBox" class="dsh-evo-report">今日战报尚未生成，点击右上角「立即整理」即可生成。</pre>
         </div>
+
+        <div id="pane-memory" role="tabpanel" hidden>
+          <div class="dsh-evo-mem-grid">
+            <div class="dsh-evo-mem-card">
+              <div class="dsh-evo-mem-bar">
+                <div>
+                  <div class="dsh-evo-role-name">全局用户记忆（USER.md）</div>
+                  <div class="dsh-evo-role-desc">跨项目通用习惯与硬约束，自动脱敏</div>
+                </div>
+                <span id="userMemCount" class="dsh-evo-mem-count">0 / 1500 字</span>
+              </div>
+              <textarea id="userMemBox" class="dsh-evo-textarea" placeholder="例如：- 回答全程使用简体中文&#10;- 默认用 PowerShell 5.1 语法"></textarea>
+              <div class="dsh-evo-mem-bar">
+                <span id="userMemTip" class="dsh-evo-status-msg"></span>
+                <button class="dsh-evo-btn primary" onclick="saveUserMemory()">保存全局记忆</button>
+              </div>
+            </div>
+
+            <div class="dsh-evo-mem-card">
+              <div class="dsh-evo-mem-bar">
+                <div>
+                  <div class="dsh-evo-role-name">项目隔离记忆（MEMORY.md）</div>
+                  <div class="dsh-evo-role-desc">不同项目分开记录，避免串台</div>
+                </div>
+                <span id="projMemCount" class="dsh-evo-mem-count">0 / 2400 字</span>
+              </div>
+              <div class="dsh-evo-mem-bar">
+                <select id="projMemSelect" class="dsh-evo-select" style="flex:1;" aria-label="选择项目记忆本" onchange="loadMemory(this.value)"></select>
+                <button class="dsh-evo-btn" onclick="createProjectMemory()">新建项目</button>
+              </div>
+              <textarea id="projMemBox" class="dsh-evo-textarea" placeholder="先选择或新建一个项目，再记录该项目专属约定。"></textarea>
+              <div class="dsh-evo-mem-bar">
+                <span id="projMemTip" class="dsh-evo-status-msg"></span>
+                <button class="dsh-evo-btn primary" onclick="saveProjectMemory()">保存项目记忆</button>
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
     </div>
   </div>
@@ -232,6 +278,9 @@ function renderDashboardHtml() {
   <script>
     let currentRoster = null;
     let currentGroups = [];
+    let currentProjectId = '';
+    let userMemLimit = 1500;
+    let projMemLimit = 2400;
     const GROUP_LABELS = {
       'group/t2': 'group/t2 — T2 强力与免费（DeepSeek Flash 优先）',
       'group/t1': 'group/t1 — T1 一流（异构主力）',
@@ -249,7 +298,7 @@ function renderDashboardHtml() {
       return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     }
     function switchTab(tab) {
-      ['proposals', 'skills', 'reports'].forEach(t => {
+      ['proposals', 'skills', 'reports', 'memory'].forEach(t => {
         const active = t === tab;
         const btn = document.getElementById('tab-' + t);
         const pane = document.getElementById('pane-' + t);
@@ -257,6 +306,93 @@ function renderDashboardHtml() {
         btn.setAttribute('aria-selected', String(active));
         pane.hidden = !active;
       });
+      if (tab === 'memory') {
+        loadMemory(currentProjectId);
+      }
+    }
+    function updateMemCounters() {
+      const u = document.getElementById('userMemBox');
+      const p = document.getElementById('projMemBox');
+      document.getElementById('userMemCount').textContent = (u ? u.value.length : 0) + ' / ' + userMemLimit + ' 字';
+      document.getElementById('projMemCount').textContent = (p ? p.value.length : 0) + ' / ' + projMemLimit + ' 字';
+    }
+    function flashMemTip(id, msg) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = msg;
+      setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 2600);
+    }
+    async function loadMemory(projectId) {
+      const qs = projectId ? ('?project=' + encodeURIComponent(projectId)) : '';
+      const res = await fetch('/api/memory' + qs);
+      if (!res.ok) return;
+      const snap = await res.json();
+      userMemLimit = snap.userLimit || 1500;
+      projMemLimit = snap.projectLimit || 2400;
+      document.getElementById('userMemBox').value = snap.userMemory || '';
+      const projects = Array.isArray(snap.projects) ? snap.projects : [];
+      const active = snap.activeProjectId || projectId || (projects[0] && projects[0].projectId) || '';
+      currentProjectId = active;
+      const opts = Array.from(new Set([...projects.map(p => p.projectId), ...(active ? [active] : [])]));
+      const sel = document.getElementById('projMemSelect');
+      sel.innerHTML = opts.length
+        ? opts.map(id => '<option value="'+esc(id)+'">'+esc(id)+'</option>').join('')
+        : '<option value="">暂无项目（点右侧新建）</option>';
+      if (active) sel.value = active;
+      document.getElementById('projMemBox').value = snap.projectMemory || '';
+      updateMemCounters();
+    }
+    function createProjectMemory() {
+      const name = window.prompt('请输入新项目名称（用于隔离 MEMORY.md）：', '');
+      if (!name || !name.trim()) return;
+      const id = name.trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'default';
+      currentProjectId = id;
+      const sel = document.getElementById('projMemSelect');
+      const existing = Array.from(sel.options).map(o => o.value).filter(Boolean);
+      const opts = Array.from(new Set([id, ...existing]));
+      sel.innerHTML = opts.map(v => '<option value="'+esc(v)+'">'+esc(v)+'</option>').join('');
+      sel.value = id;
+      document.getElementById('projMemBox').value = '';
+      updateMemCounters();
+    }
+    async function saveUserMemory() {
+      const content = document.getElementById('userMemBox').value;
+      const res = await fetch('/api/memory/user', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        document.getElementById('userMemBox').value = data.content || '';
+        updateMemCounters();
+        flashMemTip('userMemTip', data.truncated ? '已自动脱敏并截断保存' : '已保存全局记忆');
+      } else {
+        flashMemTip('userMemTip', '保存失败');
+      }
+    }
+    async function saveProjectMemory() {
+      const sel = document.getElementById('projMemSelect');
+      const projectId = (sel && sel.value) || currentProjectId;
+      if (!projectId) {
+        flashMemTip('projMemTip', '请先新建或选择项目');
+        return;
+      }
+      const content = document.getElementById('projMemBox').value;
+      const res = await fetch('/api/memory/project', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId, content }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        currentProjectId = data.projectId || projectId;
+        document.getElementById('projMemBox').value = data.content || '';
+        updateMemCounters();
+        flashMemTip('projMemTip', data.truncated ? '已自动脱敏并截断保存' : '已保存项目记忆');
+      } else {
+        flashMemTip('projMemTip', '保存失败');
+      }
     }
     function renderRoster(roster, models) {
       currentRoster = roster;
@@ -402,6 +538,8 @@ function renderDashboardHtml() {
       });
       await load();
     }
+    document.getElementById('userMemBox').addEventListener('input', updateMemCounters);
+    document.getElementById('projMemBox').addEventListener('input', updateMemCounters);
     load();
   </script>
 </body>
@@ -416,7 +554,10 @@ export class EvolutionDashboardServer {
     gatekeeper;
     dreamer;
     magpieBridge;
+    notebook;
     server;
+    retryTimer;
+    stopped = false;
     constructor(evoRoot, opts) {
         this.evoRoot = evoRoot;
         this.kernelLock = opts.kernelLock;
@@ -426,6 +567,7 @@ export class EvolutionDashboardServer {
         this.gatekeeper = opts.gatekeeper;
         this.dreamer = opts.dreamer;
         this.magpieBridge = opts.magpieBridge ?? new MagpieTierBridge();
+        this.notebook = opts.notebook ?? new EvoNotebookStore(evoRoot);
     }
     buildOverview() {
         const activeSkills = this.skillManager.listAllActive();
@@ -436,8 +578,13 @@ export class EvolutionDashboardServer {
         const compiledPlugins = activeSkills.filter((s) => Boolean(s.compiledPluginId)).length;
         const vacStats = this.vaccine.getStats();
         const totalVaccineInterventions = vacStats.totalBlocked + vacStats.totalRewritten;
+        const liveStats = readLiveStats(this.evoRoot);
+        const nbSnap = this.notebook.getSnapshot();
         const skillHits = activeSkills.reduce((sum, s) => sum + s.hitCount, 0);
-        const estimatedTokensSaved = skillHits * 900 + totalVaccineInterventions * 600 + compiledPlugins * 3500;
+        const estimatedTokensSaved = skillHits * 900 +
+            totalVaccineInterventions * 600 +
+            compiledPlugins * 3500 +
+            liveStats.liveOutputLinesTrimmed * 12;
         const budgetProbe = this.flashBooster.consumeEvolutionBudget(0);
         const reportsDir = nodePath.join(this.evoRoot, 'reports');
         const reports = [];
@@ -459,6 +606,13 @@ export class EvolutionDashboardServer {
             roster: this.magpieBridge.getRoster(),
             availableModels: this.magpieBridge.getKnownModels(),
             kernelIntegrity: this.kernelLock.verifyIntegrity(),
+            liveStats,
+            notebookSummary: {
+                userChars: nbSnap.userChars,
+                userLimit: nbSnap.userLimit,
+                projectCount: nbSnap.projects.length,
+                projects: nbSnap.projects,
+            },
             metrics: {
                 activeSkills: activeSkills.length,
                 archivedSkills,
@@ -489,12 +643,8 @@ export class EvolutionDashboardServer {
         });
         res.end(JSON.stringify(body));
     }
-    async start(port = 0) {
-        if (this.server) {
-            const addr = this.server.address();
-            return { url: `http://127.0.0.1:${addr.port}`, port: addr.port };
-        }
-        const server = http.createServer((req, res) => {
+    createHttpServer() {
+        return http.createServer((req, res) => {
             try {
                 const url = new URL(req.url ?? '/', 'http://127.0.0.1');
                 const method = req.method ?? 'GET';
@@ -513,6 +663,49 @@ export class EvolutionDashboardServer {
                 }
                 if (method === 'GET' && url.pathname === '/api/overview') {
                     this.sendJson(res, 200, this.buildOverview());
+                    return;
+                }
+                if (method === 'GET' && url.pathname === '/api/memory') {
+                    const projectId = url.searchParams.get('project') || undefined;
+                    this.sendJson(res, 200, this.notebook.getSnapshot(projectId));
+                    return;
+                }
+                if (method === 'POST' && url.pathname === '/api/memory/user') {
+                    let body = '';
+                    req.on('data', (chunk) => {
+                        body += String(chunk);
+                    });
+                    req.on('end', () => {
+                        try {
+                            const parsed = JSON.parse(body || '{}');
+                            const saved = this.notebook.writeUserMemory(parsed.content ?? '');
+                            this.sendJson(res, 200, saved);
+                        }
+                        catch (e) {
+                            this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+                        }
+                    });
+                    return;
+                }
+                if (method === 'POST' && url.pathname === '/api/memory/project') {
+                    let body = '';
+                    req.on('data', (chunk) => {
+                        body += String(chunk);
+                    });
+                    req.on('end', () => {
+                        try {
+                            const parsed = JSON.parse(body || '{}');
+                            if (!parsed.projectId || !parsed.projectId.trim()) {
+                                this.sendJson(res, 400, { error: 'projectId 不能为空' });
+                                return;
+                            }
+                            const saved = this.notebook.writeProjectMemory(parsed.projectId, parsed.content ?? '');
+                            this.sendJson(res, 200, saved);
+                        }
+                        catch (e) {
+                            this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+                        }
+                    });
                     return;
                 }
                 if (method === 'GET' && url.pathname === '/api/routing') {
@@ -609,6 +802,52 @@ export class EvolutionDashboardServer {
                 });
             }
         });
+    }
+    clearRetryTimer() {
+        if (this.retryTimer) {
+            clearTimeout(this.retryTimer);
+            this.retryTimer = undefined;
+        }
+    }
+    scheduleTakeoverRetry(port, retryMs) {
+        if (this.stopped || this.server || port === 0)
+            return;
+        this.clearRetryTimer();
+        const timer = setTimeout(async () => {
+            this.retryTimer = undefined;
+            if (this.stopped || this.server)
+                return;
+            const server = this.createHttpServer();
+            try {
+                await new Promise((resolve, reject) => {
+                    server.once('error', reject);
+                    server.listen(port, '127.0.0.1', () => resolve());
+                });
+                if (this.stopped) {
+                    server.close();
+                    return;
+                }
+                this.server = server;
+            }
+            catch (err) {
+                const code = err?.code;
+                if (code === 'EADDRINUSE') {
+                    this.scheduleTakeoverRetry(port, retryMs);
+                }
+            }
+        }, Math.max(20, retryMs));
+        if (typeof timer.unref === 'function') {
+            timer.unref();
+        }
+        this.retryTimer = timer;
+    }
+    async start(port = 0, opts = {}) {
+        this.stopped = false;
+        if (this.server) {
+            const addr = this.server.address();
+            return { url: `http://127.0.0.1:${addr.port}`, port: addr.port };
+        }
+        const server = this.createHttpServer();
         try {
             await new Promise((resolve, reject) => {
                 server.once('error', reject);
@@ -618,15 +857,20 @@ export class EvolutionDashboardServer {
         catch (err) {
             const code = err?.code;
             if (code === 'EADDRINUSE' && port !== 0) {
+                const retryMs = opts.takeoverRetryMs ?? 5000;
+                this.scheduleTakeoverRetry(port, retryMs);
                 return { url: `http://127.0.0.1:${port}`, port };
             }
             throw err;
         }
+        this.clearRetryTimer();
         this.server = server;
         const addr = server.address();
         return { url: `http://127.0.0.1:${addr.port}`, port: addr.port };
     }
     async stop() {
+        this.stopped = true;
+        this.clearRetryTimer();
         if (!this.server)
             return;
         const s = this.server;

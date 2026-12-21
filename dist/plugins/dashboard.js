@@ -2,6 +2,7 @@
  * Cordis 插件：L4 Evolution Lineage 可视化治理看板
  */
 import { EvolutionDashboardServer } from '../dashboard/server.js';
+import { EvoNotebookStore } from '../memory/notebook.js';
 import { MagpieTierBridge } from '../routing/magpie-bridge.js';
 import { resolveEvoRoot, } from '../types.js';
 export const name = 'evo-dashboard';
@@ -23,6 +24,8 @@ export function apply(ctx, config = {}) {
     const gatekeeper = (typeof ctx.get === 'function' ? ctx.get('evoGatekeeper') : ctx.evoGatekeeper);
     const dreamer = (typeof ctx.get === 'function' ? ctx.get('evoDreamer') : ctx.evoDreamer);
     const evoRoot = resolveEvoRoot(config.evoRoot ?? kernel?.evoRoot);
+    const existingNotebook = (typeof ctx.get === 'function' ? ctx.get('evoNotebook') : ctx.evoNotebook);
+    const notebook = existingNotebook ?? new EvoNotebookStore(evoRoot, kernel?.redactor);
     const magpieBridge = new MagpieTierBridge(config.magpie, { evoRoot });
     const dashboard = new EvolutionDashboardServer(evoRoot, {
         kernelLock,
@@ -32,6 +35,7 @@ export function apply(ctx, config = {}) {
         gatekeeper,
         dreamer,
         magpieBridge,
+        notebook,
     });
     if (config.autoStart) {
         dashboard.start(config.port ?? 4318).catch((err) => {

@@ -96,6 +96,12 @@
       config:
         evoRoot: '~/.dsh-evo'
 
+    # L2: 真实对话事件桥接器（旁路采集轨迹/报错/工具链自动沉淀 + 注入 USER/项目记忆本）
+    - id: evo-live-bridge
+      name: 'dsh-evo-bundle/live-bridge'
+      config:
+        evoRoot: '~/.dsh-evo'
+
     # L4: Evolution Lineage 本地可视化治理看板与 API（默认随 DSH 启动供左侧「进化中心」调用）
     - id: evo-dashboard
       name: 'dsh-evo-bundle/dashboard'

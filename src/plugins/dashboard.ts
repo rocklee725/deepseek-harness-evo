@@ -7,6 +7,7 @@ import type { EvoDreamer } from '../dreamer/dreamer.js';
 import type { FlashBooster } from '../flash-booster/booster.js';
 import type { EvolutionGatekeeper } from '../gatekeeper/gatekeeper.js';
 import type { ImmutableKernelLock } from '../kernel/lock.js';
+import { EvoNotebookStore } from '../memory/notebook.js';
 import { MagpieTierBridge } from '../routing/magpie-bridge.js';
 import type { SkillLoopManager } from '../skill-loop/manager.js';
 import type { VaccineEngine } from '../vaccine/engine.js';
@@ -60,6 +61,10 @@ export function apply(ctx: CordisLikeContext, config: DashboardPluginConfig = {}
   ) as EvoDreamer | undefined;
 
   const evoRoot = resolveEvoRoot(config.evoRoot ?? kernel?.evoRoot);
+  const existingNotebook = (
+    typeof ctx.get === 'function' ? ctx.get('evoNotebook') : ctx.evoNotebook
+  ) as EvoNotebookStore | undefined;
+  const notebook = existingNotebook ?? new EvoNotebookStore(evoRoot, kernel?.redactor);
   const magpieBridge = new MagpieTierBridge(config.magpie, { evoRoot });
   const dashboard = new EvolutionDashboardServer(evoRoot, {
     kernelLock,
@@ -69,6 +74,7 @@ export function apply(ctx: CordisLikeContext, config: DashboardPluginConfig = {}
     gatekeeper,
     dreamer,
     magpieBridge,
+    notebook,
   });
 
   if (config.autoStart) {

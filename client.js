@@ -106,7 +106,12 @@ window.__ModuleLoader__.load({
       ".dsh-evo-pill{display:inline-block;padding:2px 8px;border-radius:999px;border:1px solid var(--dsh-evo-line);background:var(--dsh-evo-surface);color:var(--dsh-evo-secondary);font-size:11.5px;white-space:nowrap;}",
       ".dsh-evo-empty{padding:32px 16px;text-align:center;color:var(--dsh-evo-muted);font-size:13px;}",
       ".dsh-evo-report{margin:0;padding:16px;border-radius:10px;border:1px solid var(--dsh-evo-line);background:var(--dsh-evo-bg);color:#d1d5db;font:400 12.5px/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;max-height:400px;overflow:auto;}",
-      "@media (max-width:900px){.dsh-evo-metric.secondary{grid-column:span 6;}.dsh-evo-roster{grid-template-columns:1fr;}}",
+      ".dsh-evo-mem-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;}",
+      ".dsh-evo-mem-card{background:var(--dsh-evo-surface);border:1px solid var(--dsh-evo-line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:10px;}",
+      ".dsh-evo-mem-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}",
+      ".dsh-evo-mem-count{font-size:12px;color:var(--dsh-evo-muted);font-variant-numeric:tabular-nums;}",
+      ".dsh-evo-textarea{width:100%;min-height:220px;resize:vertical;border-radius:8px;border:1px solid var(--dsh-evo-line-strong);background:var(--dsh-evo-bg);color:var(--dsh-evo-text);padding:10px 12px;font:400 13px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}",
+      "@media (max-width:900px){.dsh-evo-metric.secondary{grid-column:span 6;}.dsh-evo-roster,.dsh-evo-mem-grid{grid-template-columns:1fr;}}",
       "@media (max-width:600px){.dsh-evo-shell{padding:16px;}.dsh-evo-metric.primary,.dsh-evo-metric.secondary{grid-column:span 12;}}",
     ].join("\n");
 
@@ -176,6 +181,34 @@ window.__ModuleLoader__.load({
       var busy = busyTuple[0];
       var setBusy = busyTuple[1];
 
+      var userMemTuple = useState("");
+      var userMemory = userMemTuple[0];
+      var setUserMemory = userMemTuple[1];
+
+      var userLimitTuple = useState(1500);
+      var userLimit = userLimitTuple[0];
+      var setUserLimit = userLimitTuple[1];
+
+      var projectsTuple = useState([]);
+      var projects = projectsTuple[0];
+      var setProjects = projectsTuple[1];
+
+      var activeProjTuple = useState("");
+      var activeProjectId = activeProjTuple[0];
+      var setActiveProjectId = activeProjTuple[1];
+
+      var projMemTuple = useState("");
+      var projectMemory = projMemTuple[0];
+      var setProjectMemory = projMemTuple[1];
+
+      var projLimitTuple = useState(2400);
+      var projectLimit = projLimitTuple[0];
+      var setProjectLimit = projLimitTuple[1];
+
+      var memTipTuple = useState("");
+      var memTip = memTipTuple[0];
+      var setMemTip = memTipTuple[1];
+
       var flashTip = useCallback(function (msg) {
         setTip(msg);
         setTimeout(function () {
@@ -207,9 +240,29 @@ window.__ModuleLoader__.load({
         }
       }, []);
 
+      var loadMemory = useCallback(async function (projectId) {
+        try {
+          var qs = projectId ? "?project=" + encodeURIComponent(projectId) : "";
+          var res = await fetch(API_BASE + "/api/memory" + qs);
+          if (!res.ok) return;
+          var snap = await res.json();
+          setUserMemory(snap.userMemory || "");
+          setUserLimit(snap.userLimit || 1500);
+          var list = Array.isArray(snap.projects) ? snap.projects : [];
+          setProjects(list);
+          var chosen = snap.activeProjectId || projectId || (list[0] && list[0].projectId) || "";
+          setActiveProjectId(chosen);
+          setProjectMemory(snap.projectMemory || "");
+          setProjectLimit(snap.projectLimit || 2400);
+        } catch (err) {
+          setMemTip("读取记忆本失败");
+        }
+      }, []);
+
       useEffect(function () {
         loadAll();
-      }, [loadAll]);
+        loadMemory("");
+      }, [loadAll, loadMemory]);
 
       var setAutonomy = async function (level) {
         await fetch(API_BASE + "/api/autonomy", {
@@ -280,6 +333,62 @@ window.__ModuleLoader__.load({
           method: "POST",
         });
         await loadAll();
+      };
+
+      var flashMemTip = function (msg) {
+        setMemTip(msg);
+        setTimeout(function () {
+          setMemTip(function (cur) { return cur === msg ? "" : cur; });
+        }, 2600);
+      };
+
+      var createProjectMemory = function () {
+        if (typeof window === "undefined" || typeof window.prompt !== "function") return;
+        var raw = window.prompt("请输入新项目名称（用于隔离 MEMORY.md）：", "");
+        if (!raw || !raw.trim()) return;
+        var id = raw.trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) || "default";
+        setActiveProjectId(id);
+        setProjectMemory("");
+        setProjects(function (prev) {
+          if (prev.some(function (p) { return p.projectId === id; })) return prev;
+          return [{ projectId: id, chars: 0, limit: projectLimit, updatedAt: new Date().toISOString() }].concat(prev);
+        });
+      };
+
+      var saveUserMemory = async function () {
+        var res = await fetch(API_BASE + "/api/memory/user", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content: userMemory }),
+        });
+        if (res.ok) {
+          var data = await res.json();
+          setUserMemory(data.content || "");
+          flashMemTip(data.truncated ? "全局记忆已脱敏并截断保存" : "全局记忆已保存");
+        } else {
+          flashMemTip("全局记忆保存失败");
+        }
+      };
+
+      var saveProjectMemory = async function () {
+        if (!activeProjectId) {
+          flashMemTip("请先新建或选择项目");
+          return;
+        }
+        var res = await fetch(API_BASE + "/api/memory/project", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId: activeProjectId, content: projectMemory }),
+        });
+        if (res.ok) {
+          var data = await res.json();
+          setProjectMemory(data.content || "");
+          setActiveProjectId(data.projectId || activeProjectId);
+          flashMemTip(data.truncated ? "项目记忆已脱敏并截断保存" : "项目记忆已保存");
+          await loadMemory(data.projectId || activeProjectId);
+        } else {
+          flashMemTip("项目记忆保存失败");
+        }
       };
 
       if (errorText && !overview) {
@@ -470,6 +579,7 @@ window.__ModuleLoader__.load({
                 { id: "proposals", label: "进化提案与审批" },
                 { id: "skills", label: "技能手册与血缘" },
                 { id: "reports", label: "每日进化战报" },
+                { id: "memory", label: "记忆本（USER / 项目）" },
               ].map(function (t) {
                 return h(
                   "button",
@@ -479,7 +589,10 @@ window.__ModuleLoader__.load({
                     role: "tab",
                     "aria-selected": String(activeTab === t.id),
                     className: "dsh-evo-tab" + (activeTab === t.id ? " active" : ""),
-                    onClick: function () { setActiveTab(t.id); },
+                    onClick: function () {
+                      setActiveTab(t.id);
+                      if (t.id === "memory") loadMemory(activeProjectId);
+                    },
                   },
                   t.label
                 );
@@ -574,6 +687,86 @@ window.__ModuleLoader__.load({
                   "pre",
                   { className: "dsh-evo-report", role: "tabpanel" },
                   overview.reports && overview.reports.length ? overview.reports[0] : "今日战报尚未生成，点击右上角「立即整理」即可生成。"
+                )
+              : null,
+            activeTab === "memory"
+              ? h(
+                  "div",
+                  { className: "dsh-evo-mem-grid", role: "tabpanel" },
+                  h(
+                    "div",
+                    { className: "dsh-evo-mem-card" },
+                    h(
+                      "div",
+                      { className: "dsh-evo-mem-bar" },
+                      h(
+                        "div",
+                        null,
+                        h("div", { className: "dsh-evo-role-name" }, "全局用户记忆（USER.md）"),
+                        h("div", { className: "dsh-evo-role-desc" }, "跨项目通用习惯与硬约束，自动脱敏")
+                      ),
+                      h("span", { className: "dsh-evo-mem-count" }, userMemory.length + " / " + userLimit + " 字")
+                    ),
+                    h("textarea", {
+                      className: "dsh-evo-textarea",
+                      value: userMemory,
+                      placeholder: "例如：\n- 回答全程使用简体中文\n- 默认用 PowerShell 5.1 语法",
+                      onChange: function (e) { setUserMemory(e.target.value); },
+                    }),
+                    h(
+                      "div",
+                      { className: "dsh-evo-mem-bar" },
+                      h("span", { className: "dsh-evo-tip" }, memTip),
+                      h("button", { type: "button", className: "dsh-evo-btn primary", onClick: saveUserMemory }, "保存全局记忆")
+                    )
+                  ),
+                  h(
+                    "div",
+                    { className: "dsh-evo-mem-card" },
+                    h(
+                      "div",
+                      { className: "dsh-evo-mem-bar" },
+                      h(
+                        "div",
+                        null,
+                        h("div", { className: "dsh-evo-role-name" }, "项目隔离记忆（MEMORY.md）"),
+                        h("div", { className: "dsh-evo-role-desc" }, "不同项目分开记录，避免串台")
+                      ),
+                      h("span", { className: "dsh-evo-mem-count" }, projectMemory.length + " / " + projectLimit + " 字")
+                    ),
+                    h(
+                      "div",
+                      { className: "dsh-evo-mem-bar" },
+                      h(
+                        "select",
+                        {
+                          className: "dsh-evo-select",
+                          style: { flex: 1 },
+                          value: activeProjectId,
+                          "aria-label": "选择项目记忆本",
+                          onChange: function (e) { loadMemory(e.target.value); },
+                        },
+                        projects.length === 0 && !activeProjectId
+                          ? h("option", { value: "" }, "暂无项目（点右侧新建）")
+                          : Array.from(new Set(projects.map(function (p) { return p.projectId; }).concat(activeProjectId ? [activeProjectId] : []))).map(function (id) {
+                              return h("option", { key: id, value: id }, id);
+                            })
+                      ),
+                      h("button", { type: "button", className: "dsh-evo-btn", onClick: createProjectMemory }, "新建项目")
+                    ),
+                    h("textarea", {
+                      className: "dsh-evo-textarea",
+                      value: projectMemory,
+                      placeholder: "先选择或新建一个项目，再记录该项目专属约定。",
+                      onChange: function (e) { setProjectMemory(e.target.value); },
+                    }),
+                    h(
+                      "div",
+                      { className: "dsh-evo-mem-bar" },
+                      h("span", { className: "dsh-evo-tip" }, memTip),
+                      h("button", { type: "button", className: "dsh-evo-btn primary", onClick: saveProjectMemory }, "保存项目记忆")
+                    )
+                  )
                 )
               : null
           )

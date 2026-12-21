@@ -392,6 +392,32 @@ export interface RoleRosterConfig {
     escalation: RoleAssignment;
     updatedAt: string;
 }
+export interface ProjectMemorySummary {
+    projectId: string;
+    chars: number;
+    limit: number;
+    updatedAt: string;
+}
+export interface NotebookSnapshot {
+    userMemory: string;
+    userChars: number;
+    userLimit: number;
+    userUpdatedAt?: string;
+    projects: ProjectMemorySummary[];
+    activeProjectId?: string;
+    projectMemory: string;
+    projectChars: number;
+    projectLimit: number;
+    projectUpdatedAt?: string;
+}
+export interface LiveActivityStats {
+    liveTurns: number;
+    liveToolCalls: number;
+    liveErrors: number;
+    liveOutputLinesTrimmed: number;
+    autoDistilledSkills: number;
+    lastActiveAt?: string;
+}
 export interface DashboardOverview {
     generatedAt: string;
     autonomyLevel: AutonomyLevel;
@@ -399,6 +425,13 @@ export interface DashboardOverview {
     roster: RoleRosterConfig;
     availableModels: string[];
     kernelIntegrity: KernelIntegrityReport;
+    liveStats?: LiveActivityStats;
+    notebookSummary?: {
+        userChars: number;
+        userLimit: number;
+        projectCount: number;
+        projects: ProjectMemorySummary[];
+    };
     metrics: {
         activeSkills: number;
         archivedSkills: number;

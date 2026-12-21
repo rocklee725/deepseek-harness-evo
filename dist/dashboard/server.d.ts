@@ -8,6 +8,7 @@ import type { EvoDreamer } from '../dreamer/dreamer.js';
 import type { FlashBooster } from '../flash-booster/booster.js';
 import type { EvolutionGatekeeper } from '../gatekeeper/gatekeeper.js';
 import type { ImmutableKernelLock } from '../kernel/lock.js';
+import { EvoNotebookStore } from '../memory/notebook.js';
 import { MagpieTierBridge } from '../routing/magpie-bridge.js';
 import type { SkillLoopManager } from '../skill-loop/manager.js';
 import type { VaccineEngine } from '../vaccine/engine.js';
@@ -21,7 +22,10 @@ export declare class EvolutionDashboardServer {
     private readonly gatekeeper;
     private readonly dreamer?;
     private readonly magpieBridge;
+    private readonly notebook;
     private server?;
+    private retryTimer?;
+    private stopped;
     constructor(evoRoot: string, opts: {
         kernelLock: ImmutableKernelLock;
         skillManager: SkillLoopManager;
@@ -30,10 +34,16 @@ export declare class EvolutionDashboardServer {
         gatekeeper: EvolutionGatekeeper;
         dreamer?: EvoDreamer;
         magpieBridge?: MagpieTierBridge;
+        notebook?: EvoNotebookStore;
     });
     buildOverview(): DashboardOverview;
     private sendJson;
-    start(port?: number): Promise<{
+    private createHttpServer;
+    private clearRetryTimer;
+    private scheduleTakeoverRetry;
+    start(port?: number, opts?: {
+        takeoverRetryMs?: number;
+    }): Promise<{
         url: string;
         port: number;
     }>;

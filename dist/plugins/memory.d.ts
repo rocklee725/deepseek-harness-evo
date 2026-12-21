@@ -9,5 +9,6 @@ export interface MemoryPluginConfig extends EvoRootConfig {
     autoRedact?: boolean;
 }
 export declare function apply(ctx: CordisLikeContext, config?: MemoryPluginConfig): Disposer;
+export { EvoNotebookStore } from '../memory/notebook.js';
 export { MemoryStore } from '../memory/store.js';
 //# sourceMappingURL=memory.d.ts.map
