@@ -1,0 +1,56 @@
+/**
+ * Cordis 插件：L4 Evolution Lineage 可视化治理看板
+ */
+import { EvolutionDashboardServer } from '../dashboard/server.js';
+import { MagpieTierBridge } from '../routing/magpie-bridge.js';
+import { resolveEvoRoot, } from '../types.js';
+export const name = 'evo-dashboard';
+export const inject = [
+    'evoKernel',
+    'evoKernelLock',
+    'evoSkillLoop',
+    'evoVaccine',
+    'evoFlashBooster',
+    'evoGatekeeper',
+    'evoDreamer',
+];
+export function apply(ctx, config = {}) {
+    const kernel = (typeof ctx.get === 'function' ? ctx.get('evoKernel') : ctx.evoKernel);
+    const kernelLock = (typeof ctx.get === 'function' ? ctx.get('evoKernelLock') : ctx.evoKernelLock);
+    const skillLoop = (typeof ctx.get === 'function' ? ctx.get('evoSkillLoop') : ctx.evoSkillLoop);
+    const vaccine = (typeof ctx.get === 'function' ? ctx.get('evoVaccine') : ctx.evoVaccine);
+    const flashBooster = (typeof ctx.get === 'function' ? ctx.get('evoFlashBooster') : ctx.evoFlashBooster);
+    const gatekeeper = (typeof ctx.get === 'function' ? ctx.get('evoGatekeeper') : ctx.evoGatekeeper);
+    const dreamer = (typeof ctx.get === 'function' ? ctx.get('evoDreamer') : ctx.evoDreamer);
+    const evoRoot = resolveEvoRoot(config.evoRoot ?? kernel?.evoRoot);
+    const magpieBridge = new MagpieTierBridge(config.magpie, { evoRoot });
+    const dashboard = new EvolutionDashboardServer(evoRoot, {
+        kernelLock,
+        skillManager: skillLoop,
+        vaccine,
+        flashBooster,
+        gatekeeper,
+        dreamer,
+        magpieBridge,
+    });
+    if (config.autoStart) {
+        void dashboard.start(config.port ?? 4318);
+    }
+    return ctx.effect(() => {
+        if (typeof ctx.provide === 'function')
+            ctx.provide('evoDashboard', dashboard);
+        if (typeof ctx.set === 'function')
+            ctx.set('evoDashboard', dashboard);
+        else
+            ctx.evoDashboard = dashboard;
+        return () => {
+            void dashboard.stop();
+            if (typeof ctx.set === 'function')
+                ctx.set('evoDashboard', undefined);
+            else if (ctx.evoDashboard === dashboard)
+                delete ctx.evoDashboard;
+        };
+    });
+}
+export { EvolutionDashboardServer } from '../dashboard/server.js';
+//# sourceMappingURL=dashboard.js.map

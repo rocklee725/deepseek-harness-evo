@@ -1,0 +1,72 @@
+/**
+ * dsh-evo-bundle 统一导出入口与组合运行时工厂（P1 + P2 + P3 + P4）
+ */
+export * from './types.js';
+export { ImmutableKernelGuard, KernelViolationError, SecretRedactor } from './kernel/redact.js';
+export { ImmutableKernelLock, KernelTamperError } from './kernel/lock.js';
+export { TrajectoryStore } from './trajectory/store.js';
+export { SkillLoopManager } from './skill-loop/manager.js';
+export { MemoryStore, UserModelStore } from './memory/store.js';
+export { DEFAULT_FLASH_BOOSTER_CONFIG, FlashBooster } from './flash-booster/booster.js';
+export { DEFAULT_SIGNAL_WEIGHTS, TelemetryCollector } from './telemetry/collector.js';
+export { VaccineEngine } from './vaccine/engine.js';
+export { SkillCompiler } from './compiler/skill-compiler.js';
+export { CrossModelAuditor, HomogeneousAuditError, normalizeModelId } from './gatekeeper/auditor.js';
+export { EvolutionGatekeeper } from './gatekeeper/gatekeeper.js';
+export { EvoDreamer } from './dreamer/dreamer.js';
+export { DEFAULT_META_CONFIG, MetaOptimizer } from './meta/optimizer.js';
+export { BUILTIN_MAGPIE_MODELS, DEFAULT_MAGPIE_ROUTING, MagpieTierBridge, } from './routing/magpie-bridge.js';
+export { EvolutionDashboardServer } from './dashboard/server.js';
+export * as kernelPlugin from './plugins/kernel.js';
+export * as trajectoryPlugin from './plugins/trajectory.js';
+export * as skillLoopPlugin from './plugins/skill-loop.js';
+export * as memoryPlugin from './plugins/memory.js';
+export * as userModelPlugin from './plugins/user-model.js';
+export * as flashBoosterPlugin from './plugins/flash-booster.js';
+export * as telemetryPlugin from './plugins/telemetry.js';
+export * as vaccinePlugin from './plugins/vaccine.js';
+export * as compilerPlugin from './plugins/compiler.js';
+export * as gatekeeperPlugin from './plugins/gatekeeper.js';
+export * as dreamerPlugin from './plugins/dreamer.js';
+export * as metaOptimizerPlugin from './plugins/meta-optimizer.js';
+export * as dashboardPlugin from './plugins/dashboard.js';
+import { ImmutableKernelGuard, SecretRedactor } from './kernel/redact.js';
+import { ImmutableKernelLock } from './kernel/lock.js';
+import { TrajectoryStore } from './trajectory/store.js';
+import { SkillLoopManager } from './skill-loop/manager.js';
+import { MemoryStore, UserModelStore } from './memory/store.js';
+import { FlashBooster } from './flash-booster/booster.js';
+import { TelemetryCollector } from './telemetry/collector.js';
+import { VaccineEngine } from './vaccine/engine.js';
+import { SkillCompiler } from './compiler/skill-compiler.js';
+import { CrossModelAuditor } from './gatekeeper/auditor.js';
+import { EvolutionGatekeeper } from './gatekeeper/gatekeeper.js';
+import { EvoDreamer } from './dreamer/dreamer.js';
+import { MetaOptimizer } from './meta/optimizer.js';
+import { MagpieTierBridge } from './routing/magpie-bridge.js';
+import { EvolutionDashboardServer } from './dashboard/server.js';
+import { type FlashBoosterConfig, type MagpieTierRoutingConfig } from './types.js';
+export interface EvoRuntime {
+    evoRoot: string;
+    redactor: SecretRedactor;
+    guard: ImmutableKernelGuard;
+    kernelLock: ImmutableKernelLock;
+    trajectory: TrajectoryStore;
+    skills: SkillLoopManager;
+    memory: MemoryStore;
+    userModel: UserModelStore;
+    flashBooster: FlashBooster;
+    telemetry: TelemetryCollector;
+    vaccine: VaccineEngine;
+    compiler: SkillCompiler;
+    auditor: CrossModelAuditor;
+    gatekeeper: EvolutionGatekeeper;
+    dreamer: EvoDreamer;
+    metaOptimizer: MetaOptimizer;
+    magpieBridge: MagpieTierBridge;
+    dashboard: EvolutionDashboardServer;
+    close(): void;
+}
+/** 一键创建完整 P1–P4 运行时实例（默认对接本机 Magpie t2/t1/t0 路由组与 2 档顺手托管） */
+export declare function createEvoRuntime(evoRoot?: string, flashConfig?: Partial<FlashBoosterConfig>, magpieConfig?: Partial<MagpieTierRoutingConfig>): EvoRuntime;
+//# sourceMappingURL=index.d.ts.map

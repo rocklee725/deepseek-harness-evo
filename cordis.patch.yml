@@ -1,0 +1,106 @@
+# DSH-Evo 外部组合包 patch 清单（遵循 DeepSeek Harness bundle 规范）
+# 安装方式：dsh plugin --profile <name> add file:<本仓库绝对路径>
+#
+# 插件激活顺序由各自导出的 `inject` 依赖声明自动驱动，与条目顺序无关。
+
+- insert:
+    # L0: 不可变安全内核（强制脱敏与 kernel/ 只读守卫）
+    - id: evo-kernel
+      name: 'dsh-evo-bundle/kernel'
+      config:
+        evoRoot: '~/.dsh-evo'
+
+    # L1: Append-Only 轨迹存储与 node:sqlite FTS5 索引
+    - id: evo-trajectory
+      name: 'dsh-evo-bundle/trajectory'
+      config:
+        evoRoot: '~/.dsh-evo'
+
+    # L2: Hermes 渐进披露技能闭环（严格约束 SOP + 最小增量 Patch + 0 LLM 聚类沉淀）
+    - id: evo-skill-loop
+      name: 'dsh-evo-bundle/skill-loop'
+      config:
+        evoRoot: '~/.dsh-evo'
+        progressiveDisclosure: true
+        summaryTokenBudget: 600
+        minDistillMatches: 3
+
+    # L2: 分层记忆（SQLite FTS5 情景记忆 + 脱敏长期事实记忆）
+    - id: evo-memory-tiers
+      name: 'dsh-evo-bundle/memory'
+      config:
+        evoRoot: '~/.dsh-evo'
+        backend: 'sqlite-fts5'
+        autoRedact: true
+
+    # L2: 隐式用户建模与纠错偏好规则
+    - id: evo-user-model
+      name: 'dsh-evo-bundle/user-model'
+      config:
+        evoRoot: '~/.dsh-evo'
+
+    # L2: DeepSeek-V4.1-Flash / Magpie group/t2 弱模型战力放大与极端省钱引擎
+    - id: evo-flash-booster
+      name: 'dsh-evo-bundle/flash-booster'
+      config:
+        evoRoot: '~/.dsh-evo'
+        primaryModel: 'group/t2'
+        maxExposedTools: 8
+        prefixCacheFreeze: true
+        toolOutputMaxLines: 60
+        stuckRetryThreshold: 2
+        dailyEvoTokenBudget: 200000
+
+    # L3: 隐式满意度遥测采集与 git diff 纠错回流
+    - id: evo-telemetry
+      name: 'dsh-evo-bundle/telemetry'
+      config:
+        evoRoot: '~/.dsh-evo'
+
+    # L2: 失败疫苗 Pre-Tool Hook（warn / block / rewrite）
+    - id: evo-vaccine
+      name: 'dsh-evo-bundle/vaccine'
+      config:
+        evoRoot: '~/.dsh-evo'
+
+    # L3: Skill-to-Code 确定性插件编译器
+    - id: evo-compiler
+      name: 'dsh-evo-bundle/compiler'
+      config:
+        evoRoot: '~/.dsh-evo'
+
+    # L3: 安全进化闸门（默认 2 档顺手托管：模拟考通过后自动试跑，随时一键撤回）
+    - id: evo-gatekeeper
+      name: 'dsh-evo-bundle/gatekeeper'
+      config:
+        evoRoot: '~/.dsh-evo'
+        defaultAutonomyLevel: 2
+
+    # L3: 夜间做梦巩固与 Skill GC（自动输出《进化战报》）
+    - id: evo-dreamer
+      name: 'dsh-evo-bundle/dreamer'
+      config:
+        evoRoot: '~/.dsh-evo'
+        schedule: '0 3 * * *'
+        staleDays: 30
+        similarityThreshold: 0.65
+
+    # L3: 元优化器（根据真实效果反向提出策略调优提案，强制人工审批）
+    - id: evo-meta-optimizer
+      name: 'dsh-evo-bundle/meta-optimizer'
+      config:
+        evoRoot: '~/.dsh-evo'
+
+    # L4: Evolution Lineage 本地可视化治理看板（直连 Magpie t2/t1/t0 路由组展示）
+    - id: evo-dashboard
+      name: 'dsh-evo-bundle/dashboard'
+      config:
+        evoRoot: '~/.dsh-evo'
+        autoStart: false
+        port: 4318
+        magpie:
+          gatewayBaseUrl: 'http://127.0.0.1:3425/v1'
+          dailyWorkerModel: 'group/t2'
+          compactionModel: 'group/t2'
+          auditorModel: 'group/t1'
+          escalationModel: 'group/t0'
