@@ -50,7 +50,8 @@ describe('DSH-Evo P4.5 Magpie t2/t1/t0 路由与三档放权开关验收测试',
     const calledModels: string[] = [];
     const mockFetch: typeof fetch = async (url, init) => {
       expect(String(url)).toBe('http://127.0.0.1:3425/v1/chat/completions');
-      const body = JSON.parse(String(init?.body ?? '{}')) as { model: string };
+      const body = JSON.parse(String(init?.body ?? '{}')) as { model: string; max_tokens?: number };
+      expect(body.max_tokens).toBe(400);
       calledModels.push(body.model);
 
       if (body.model === 'group/t0') {
@@ -264,7 +265,8 @@ describe('DSH-Evo P4.5 Magpie t2/t1/t0 路由与三档放权开关验收测试',
   it('6. 3 岗位自由换人并持久化落盘（重启实例不丢失）', async () => {
     const calledModels: string[] = [];
     const mockFetch: typeof fetch = async (_url, init) => {
-      const body = JSON.parse(String(init?.body ?? '{}')) as { model: string };
+      const body = JSON.parse(String(init?.body ?? '{}')) as { model: string; max_tokens?: number };
+      expect(body.max_tokens).toBe(400);
       calledModels.push(body.model);
       return new Response(
         JSON.stringify({

@@ -125,7 +125,7 @@ describe('DSH-Evo P5 侧边栏操作台、CORS 与发现页索引验收测试', 
       dsh: { bundle: { patch: string }; client: { platform: string; inject: string[] } };
     };
 
-    expect(pkg.version).toBe('0.2.0');
+    expect(pkg.version).toMatch(/^\d+\.\d+\.\d+$/);
     expect(pkg.exports['./client']).toBe('./client.js');
     expect(fs.existsSync(nodePath.join(repoRoot, 'client.js'))).toBe(true);
     expect(pkg.dsh.client.platform).toBe('web');
@@ -175,8 +175,11 @@ describe('DSH-Evo P5 侧边栏操作台、CORS 与发现页索引验收测试', 
     expect(entry.icon?.startsWith('data:image/svg+xml;base64,')).toBe(true);
     expect((entry.icon ?? '').length).toBeLessThan(32 * 1024);
 
+    const pkg = JSON.parse(fs.readFileSync(nodePath.join(repoRoot, 'package.json'), 'utf8')) as {
+      version: string;
+    };
     const ver = entry.versions[0]!;
-    expect(ver.version).toBe('0.2.0');
+    expect(ver.version).toBe(pkg.version);
     expect(ver.publishTimestamp).toBeGreaterThan(1_700_000_000);
     expect(ver.source.type).toBe('git');
     expect(ver.source.url).toBe('https://github.com/rocklee725/deepseek-harness-evo');

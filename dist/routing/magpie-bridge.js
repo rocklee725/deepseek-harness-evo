@@ -223,7 +223,7 @@ export class MagpieTierBridge {
                     model: this.roster.escalation.model,
                     systemPrompt,
                     userPrompt: compressedDiagnostic,
-                    maxTokens: 200,
+                    maxTokens: 400,
                 });
                 return {
                     decision: res.content || '请检查首行报错锚点并缩小改动范围后重试。',
@@ -242,7 +242,7 @@ export class MagpieTierBridge {
                         model: this.roster.auditor.model,
                         systemPrompt,
                         userPrompt: compressedDiagnostic,
-                        maxTokens: 200,
+                        maxTokens: 400,
                     });
                     return {
                         decision: `[${this.roster.auditor.model}降级接手] ${fallback.content}`,
