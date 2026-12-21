@@ -1,0 +1,82 @@
+{
+  "format": 1,
+  "title": {
+    "en": "DSH-Evo Personal Plugin Index",
+    "zh": "DSH-Evo 个人插件源"
+  },
+  "description": {
+    "en": "Self-evolving plugin bundle for DeepSeek Harness with Magpie t2/t1/t0 routing and native sidebar workbench.",
+    "zh": "面向 DeepSeek Harness 的递归进化插件源，内置 Magpie t2/t1/t0 排班开关与左侧「进化中心」操作台。"
+  },
+  "metadata": {
+    "categories": {
+      "evolution": {
+        "title": {
+          "en": "Self-Evolution",
+          "zh": "进化与省钱"
+        }
+      }
+    },
+    "labels": {
+      "flash-saver": {
+        "title": {
+          "en": "Flash Cost Saver",
+          "zh": "省 Token"
+        }
+      },
+      "self-evolution": {
+        "title": {
+          "en": "Self-Evolution",
+          "zh": "递归进化"
+        }
+      },
+      "magpie-routing": {
+        "title": {
+          "en": "Magpie Routing",
+          "zh": "Magpie 路由"
+        }
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "dsh-evo-bundle",
+      "title": {
+        "en": "DSH-Evo Center",
+        "zh": "DSH-Evo 进化中心"
+      },
+      "description": {
+        "en": "Weak-Model-First self-evolving bundle for DeepSeek Harness: skills loop, FTS5 memory, failure vaccines, skill compiler, Magpie t2/t1/t0 roster, and 3-level autonomy workbench.",
+        "zh": "弱模型优先的 DSH 递归进化套件：渐进式技能手册、FTS5 分层记忆、失败疫苗、Skill-to-Code 编译、Magpie t2/t1/t0 三岗位开关与左侧原生「进化中心」操作台。"
+      },
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgZmlsbD0ibm9uZSI+CiAgPHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9IiMxMzE0MTgiLz4KICA8cmVjdCB4PSI0IiB5PSI0IiB3aWR0aD0iNTYiIGhlaWdodD0iNTYiIHJ4PSIxMyIgc3Ryb2tlPSJyZ2JhKDI1NSwyNTUsMjU1LDAuMTIpIiBzdHJva2Utd2lkdGg9IjEuNSIvPgogIDxwYXRoIGQ9Ik0yMiA0NGMwLTkgNi0xNCAxNC0xNiA2LTEuNSAxMC01IDEwLTEwIiBzdHJva2U9IiMxMGI5ODEiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPHBhdGggZD0iTTE4IDI0YzQtNiAxMC04IDE2LTYiIHN0cm9rZT0iIzNiODJmNiIgc3Ryb2tlLXdpZHRoPSIzLjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxjaXJjbGUgY3g9IjQ2IiBjeT0iMTgiIHI9IjQiIGZpbGw9IiMxMGI5ODEiLz4KICA8Y2lyY2xlIGN4PSIyMiIgY3k9IjQ0IiByPSI0IiBmaWxsPSIjM2I4MmY2Ii8+CiAgPGNpcmNsZSBjeD0iMTgiIGN5PSIyNCIgcj0iMyIgZmlsbD0iI2YzZjRmNiIvPgo8L3N2Zz4=",
+      "author": "rocklee725",
+      "homepage": "https://github.com/rocklee725/deepseek-harness-evo",
+      "repository": {
+        "url": "https://github.com/rocklee725/deepseek-harness-evo"
+      },
+      "metadata": {
+        "category": "evolution",
+        "labels": [
+          "flash-saver",
+          "self-evolution",
+          "magpie-routing"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.2.0",
+          "publishTimestamp": 1797869435,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/rocklee725/deepseek-harness-evo",
+            "commit": "c347657d8b3078d97c653801953fbeb368aa38b3"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.1"
+          }
+        }
+      ]
+    }
+  ]
+}
