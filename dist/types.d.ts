@@ -144,12 +144,13 @@ export interface EvoRootConfig {
 /** 轻量 disposer 函数类型（兼容 Cordis Effect 语义） */
 export type Disposer = () => void;
 /**
- * 兼容官方 Cordis Context 的最小结构化接口，
- * 既能直接挂载到 DeepSeek Harness Cordis 运行时，也便于无依赖单元测试。
+ * 兼容官方 Cordis Context 的最小结构化接口：
+ * - `ctx.on(event, listener)` 注册普通事件与 waterfall 中间件监听器
+ * - `ctx.waterfall(event, ...args)` 在真实 Cordis 中用于**分发**事件（而非注册监听）
  */
 export interface CordisLikeContext {
     on(event: string, listener: (...args: any[]) => unknown): Disposer;
-    waterfall?(event: string, listener: (...args: any[]) => unknown): Disposer;
+    waterfall?(event: string, ...args: any[]): unknown;
     effect(callback: () => Disposer | void): Disposer;
     get?(key: string): unknown;
     set?(key: string, value: unknown): void;

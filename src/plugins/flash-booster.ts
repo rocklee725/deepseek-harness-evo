@@ -29,21 +29,25 @@ export function apply(ctx: CordisLikeContext, config: FlashBoosterPluginConfig =
     if (typeof ctx.set === 'function') ctx.set('evoFlashBooster', booster);
     else ctx.evoFlashBooster = booster;
 
-    // 注册可逆的工具输出裁切 waterfall，防止长日志撑爆 Flash 上下文
-    const offCompact =
-      typeof ctx.waterfall === 'function'
-        ? ctx.waterfall(
-            'tools/after-output',
-            (
-              toolName: string,
-              rawOutput: string,
-              next: (t: string, out: string) => string
-            ) => {
-              const compacted = booster.compactToolOutput(toolName, rawOutput);
-              return next(toolName, compacted);
-            }
-          )
-        : () => {};
+    // 通过 ctx.on 注册可逆的工具输出裁切 waterfall 监听器，防止长日志撑爆 Flash 上下文
+    // 注意：真实 Cordis 中 ctx.on() 注册监听器，ctx.waterfall() 用于分发事件而非注册监听
+    const offCompact = ctx.on(
+      'tools/after-output',
+      (
+        toolName: unknown,
+        rawOutput: unknown,
+        next?: (t: unknown, out: unknown) => unknown
+      ) => {
+        const compacted =
+          typeof rawOutput === 'string'
+            ? booster.compactToolOutput(
+                typeof toolName === 'string' ? toolName : 'tool',
+                rawOutput
+              )
+            : rawOutput;
+        return typeof next === 'function' ? next(toolName, compacted) : compacted;
+      }
+    );
 
     return () => {
       offCompact();

@@ -20,35 +20,39 @@ export function apply(ctx, config = {}) {
             ctx.set('evoVaccine', engine);
         else
             ctx.evoVaccine = engine;
-        const offWaterfall = typeof ctx.waterfall === 'function'
-            ? ctx.waterfall('tools/before-execute', (req, next) => {
-                const decision = engine.inspectToolCall(req.toolName, req.args, req.cwd ?? process.cwd(), req.sessionId);
-                if (decision.action === 'block') {
-                    // 短路不调用 next()，直接阻断工具执行并附带纠错引导
-                    return {
-                        ...req,
-                        blocked: true,
-                        reason: decision.reason,
-                        hint: decision.hint,
-                    };
-                }
-                if (decision.action === 'rewrite') {
-                    // 原地改写参数后直接放行，省去一轮重试 Token
-                    return next({
-                        ...req,
-                        args: decision.rewrittenArgs,
-                        hint: decision.hint,
-                    });
-                }
-                if (decision.action === 'warn') {
-                    return next({
-                        ...req,
-                        warnings: [...(req.warnings ?? []), decision.hint],
-                    });
-                }
-                return next(req);
-            })
-            : () => { };
+        // 通过 ctx.on 注册可逆的 Pre-Tool Hook（真实 Cordis 中 ctx.on 注册监听器，ctx.waterfall 用于分发）
+        const offWaterfall = ctx.on('tools/before-execute', (req, next) => {
+            if (!req || typeof req !== 'object' || typeof req.toolName !== 'string') {
+                return typeof next === 'function' ? next(req) : req;
+            }
+            const decision = engine.inspectToolCall(req.toolName, req.args, req.cwd ?? process.cwd(), req.sessionId);
+            if (decision.action === 'block') {
+                // 短路不调用 next()，直接阻断工具执行并附带纠错引导
+                return {
+                    ...req,
+                    blocked: true,
+                    reason: decision.reason,
+                    hint: decision.hint,
+                };
+            }
+            if (decision.action === 'rewrite') {
+                // 原地改写参数后直接放行，省去一轮重试 Token
+                const updated = {
+                    ...req,
+                    args: decision.rewrittenArgs,
+                    hint: decision.hint,
+                };
+                return typeof next === 'function' ? next(updated) : updated;
+            }
+            if (decision.action === 'warn') {
+                const updated = {
+                    ...req,
+                    warnings: [...(req.warnings ?? []), decision.hint],
+                };
+                return typeof next === 'function' ? next(updated) : updated;
+            }
+            return typeof next === 'function' ? next(req) : req;
+        });
         return () => {
             offWaterfall();
             if (typeof ctx.set === 'function')

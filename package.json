@@ -1,6 +1,6 @@
 {
   "name": "dsh-evo-bundle",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "DeepSeek Harness (dsh) self-evolving plugin bundle with Weak-Model-First (DeepSeek-V4.1-Flash) cost optimization.",
   "type": "module",
   "license": "MIT",

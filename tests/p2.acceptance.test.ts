@@ -47,17 +47,9 @@ class MockCordisContext implements CordisLikeContext {
     };
   }
 
-  waterfall(event: string, listener: (...args: any[]) => unknown): Disposer {
-    let list = this.waterfalls.get(event);
-    if (!list) {
-      list = [];
-      this.waterfalls.set(event, list);
-    }
-    list.push(listener);
-    return () => {
-      const idx = list?.indexOf(listener) ?? -1;
-      if (idx >= 0) list?.splice(idx, 1);
-    };
+  /** 与真实 Cordis 语义一致：ctx.waterfall 用于**分发**事件，而非注册监听器 */
+  waterfall(event: string, ...args: unknown[]): unknown {
+    return this.runWaterfall(event, args, (...a: unknown[]) => a[0]);
   }
 
   effect(callback: () => Disposer | void): Disposer {
@@ -90,7 +82,7 @@ class MockCordisContext implements CordisLikeContext {
   }
 
   runWaterfall<T>(event: string, args: unknown[], terminal: (...a: any[]) => T): T {
-    const handlers = [...(this.waterfalls.get(event) ?? [])];
+    const handlers = [...(this.events.get(event) ?? [])];
     const dispatch = (idx: number, currentArgs: unknown[]): T => {
       if (idx >= handlers.length) return terminal(...currentArgs);
       const handler = handlers[idx]!;

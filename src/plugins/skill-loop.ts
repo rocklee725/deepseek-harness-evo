@@ -34,17 +34,18 @@ export function apply(ctx: CordisLikeContext, config: SkillLoopPluginConfig = {}
     if (typeof ctx.set === 'function') ctx.set('evoSkillLoop', manager);
     else ctx.evoSkillLoop = manager;
 
-    // 仅在渐进披露模式下向 prompt/summaries waterfall 注入预算内摘要
-    const offWaterfall =
-      progressiveDisclosure && typeof ctx.waterfall === 'function'
-        ? ctx.waterfall(
-            'evo/skill-summaries',
-            (current: unknown[], next: (val: unknown[]) => unknown[]) => {
-              const summaries = manager.listSummaries(summaryTokenBudget);
-              return next([...(Array.isArray(current) ? current : []), ...summaries]);
-            }
-          )
-        : () => {};
+    // 仅在渐进披露模式下通过 ctx.on 注册 waterfall 监听器，向 evo/skill-summaries 注入预算内摘要
+    // 注意：真实 Cordis 中 ctx.on() 注册监听器，ctx.waterfall() 用于分发事件而非注册监听
+    const offWaterfall = progressiveDisclosure
+      ? ctx.on(
+          'evo/skill-summaries',
+          (current: unknown, next?: (val: unknown[]) => unknown[]) => {
+            const summaries = manager.listSummaries(summaryTokenBudget);
+            const merged = [...(Array.isArray(current) ? current : []), ...summaries];
+            return typeof next === 'function' ? next(merged) : merged;
+          }
+        )
+      : () => {};
 
     return () => {
       offWaterfall();
