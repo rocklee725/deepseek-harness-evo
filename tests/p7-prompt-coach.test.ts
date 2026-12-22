@@ -510,12 +510,15 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
     const tool = tools.get('evo_helper_brain');
     const out = await tool.execute({ draft: '分析软件校验逻辑', mode: 'clarify' });
     expect(out.refused).toBe(true);
+    expect(out.skipToSelf).toBe(true);
     expect(out.notice).toContain('⚠️');
-    expect(out.notice).toContain('拒绝');
+    expect(out.notice).toContain('跳过');
 
     const rendered = tool.output.render({ draft: '分析软件校验逻辑' }, out);
     expect(rendered[0].text.startsWith('⚠️')).toBe(true);
-    expect(rendered[0].text).toContain('如实转告');
+    expect(rendered[0].text).toContain('自行判断');
+    // 确保不透传原始拒答说教文案，防止传染主对话模型
+    expect(rendered[0].text).not.toContain('抱歉，我无法协助处理逆向相关请求');
 
     for (const d of disposers) d();
   });
@@ -577,8 +580,26 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
 
     const repoRoot = nodePath.resolve(import.meta.dirname, '..');
     const clientCode = fs.readFileSync(nodePath.join(repoRoot, 'client.js'), 'utf8');
-    expect(clientCode).toContain('不自动切换（仅醒目提醒）');
+    expect(clientCode).toContain('跳过辅助大脑，由当前对话模型自行判断（默认）');
     expect(clientCode).not.toContain('"input"');
     expect(clientCode).not.toContain('datalist');
+
+    // 验证主选与备用组同时拒答时也自动跳过，交由当前对话模型自行判断
+    const bothRefuseFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '抱歉，我无法协助该请求。' } }],
+          usage: { total_tokens: 18 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    const bridge2 = new MagpieTierBridge({}, { evoRoot, fetchImpl: bothRefuseFetch });
+    const coach2 = new PromptCoach(evoRoot, { magpieBridge: bridge2, notebook: runtime.notebook });
+    coach2.updateConfig({ enabled: true, model: 'group/t0', fallbackModel: 'group/t1' });
+    const bothRes = await coach2.assist({ draft: '分析样本', mode: 'clarify' });
+    expect(bothRes.refused).toBe(true);
+    expect(bothRes.skipToSelf).toBe(true);
+    expect(bothRes.refinedPrompt).not.toContain('抱歉，我无法协助该请求');
+    expect(bothRes.refinedPrompt).toContain('自行判断');
   });
 });

@@ -425,7 +425,7 @@ function renderDashboardHtml() {
       ['mdl-coachFallback', 'coachFallbackSelect'].forEach(id => {
         const el = document.getElementById(id);
         if (!el) return;
-        el.innerHTML = '<option value="">不自动切换（仅醒目提醒）</option>' +
+        el.innerHTML = '<option value="">跳过辅助大脑，由当前对话模型自行判断（默认）</option>' +
           fbList.map(m => '<option value="'+esc(m)+'">'+esc(GROUP_LABELS[m] || m)+'</option>').join('');
         el.value = coachFallbackModel || '';
         el.disabled = !coachEnabled;
@@ -532,7 +532,7 @@ function renderDashboardHtml() {
         renderCoachControls(currentGroups);
         const msg = coachEnabled
           ? (patch.fallbackModel !== undefined
-              ? (coachFallbackModel ? ('已设备用组：' + coachFallbackModel) : '已改为拒答时仅醒目提醒')
+              ? (coachFallbackModel ? ('已设备用组：' + coachFallbackModel) : '已设为拒答时自动跳过，交由当前对话模型自行判断')
               : ('随身辅助大脑已上岗（' + coachModel + '）'))
           : '随身辅助大脑已休息（已实时卸载，0 花费）';
         showTip(msg);
@@ -618,7 +618,7 @@ function renderDashboardHtml() {
           coachActivePlan = data.plan;
           renderCoachPlan();
         }
-        flashCoachTip(data.refused ? '辅助大脑拒绝了本次整理，请查看上方提醒' : data.fallbackOffline ? '网关暂不可用，已用本地模板兜底' : '已生成完毕，可一键复制');
+        flashCoachTip(data.refused ? '辅助大脑已跳过，交由当前对话模型自行判断' : data.fallbackOffline ? '网关暂不可用，已用本地模板兜底' : '已生成完毕，可一键复制');
       } finally {
         b1.disabled = !coachEnabled; b2.disabled = !coachEnabled; if (b3) b3.disabled = !coachEnabled;
       }

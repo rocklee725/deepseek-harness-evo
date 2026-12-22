@@ -221,6 +221,7 @@ function buildHelperBrainToolDef(promptCoach, getActiveProjectId) {
                 properties: {
                     enabled: { type: 'boolean' },
                     refused: { type: 'boolean' },
+                    skipToSelf: { type: 'boolean' },
                     notice: { type: 'string' },
                     model: { type: 'string' },
                     mode: { type: 'string' },
@@ -246,6 +247,7 @@ function buildHelperBrainToolDef(promptCoach, getActiveProjectId) {
                 required: [
                     'enabled',
                     'refused',
+                    'skipToSelf',
                     'notice',
                     'model',
                     'mode',
@@ -294,7 +296,11 @@ function buildHelperBrainToolDef(promptCoach, getActiveProjectId) {
                     lines.push('');
                     lines.push(`核对点：${checklist.join('；')}`);
                 }
-                if (value.refused === true) {
+                if (value.skipToSelf === true) {
+                    lines.push('');
+                    lines.push('【继续执行】已跳过辅助大脑：请先用 1 句简短提示告知用户上述情况，然后直接由你（当前对话模型）自行判断思路并继续完成用户的原始请求，不要中断。');
+                }
+                else if (value.refused === true) {
                     lines.push('');
                     lines.push('【重要】请向用户如实转告上述拒答提醒，不要假装辅助大脑已成功完成整理。');
                 }
@@ -316,6 +322,7 @@ function buildHelperBrainToolDef(promptCoach, getActiveProjectId) {
             return {
                 enabled: res.enabled,
                 refused: Boolean(res.refused),
+                skipToSelf: Boolean(res.skipToSelf),
                 notice: res.notice ?? '',
                 model: res.model,
                 mode: res.mode,

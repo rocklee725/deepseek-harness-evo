@@ -481,7 +481,7 @@ window.__ModuleLoader__.load({
           if (typeof data.fallbackModel === "string") setCoachFallbackModel(data.fallbackModel);
           var msg = nextOn
             ? (patch.fallbackModel !== undefined
-                ? (data.fallbackModel ? "已设备用组：" + data.fallbackModel : "已改为拒答时仅醒目提醒")
+                ? (data.fallbackModel ? "已设备用组：" + data.fallbackModel : "已设为拒答时自动跳过，交由当前对话模型自行判断")
                 : "随身辅助大脑已上岗（" + (data.model || coachModel) + "）")
             : "随身辅助大脑已休息（已实时卸载，0 花费）";
           flashTip(msg);
@@ -542,7 +542,7 @@ window.__ModuleLoader__.load({
           if (data.plan) {
             setCoachActivePlan(data.plan);
           }
-          flashCoachTip(data.refused ? "辅助大脑拒绝了本次整理，请查看上方提醒" : data.fallbackOffline ? "网关暂不可用，已用本地模板兜底" : "已生成完毕，可一键复制");
+          flashCoachTip(data.refused ? "辅助大脑已跳过，交由当前对话模型自行判断" : data.fallbackOffline ? "网关暂不可用，已用本地模板兜底" : "已生成完毕，可一键复制");
         } finally {
           setCoachBusy(false);
         }
@@ -818,7 +818,7 @@ window.__ModuleLoader__.load({
                       "aria-label": "随身辅助大脑备用路由组",
                       onChange: function (e) { saveCoachConfig({ fallbackModel: e.target.value }); },
                     },
-                    [h("option", { key: "__none__", value: "" }, "不自动切换（仅醒目提醒）")].concat(
+                    [h("option", { key: "__none__", value: "" }, "跳过辅助大脑，由当前对话模型自行判断（默认）")].concat(
                       Array.from(new Set(coachModels.concat(coachFallbackModel ? [coachFallbackModel] : []))).map(function (m) {
                         return h("option", { key: m, value: m }, GROUP_LABELS[m] || m);
                       })
@@ -1111,7 +1111,7 @@ window.__ModuleLoader__.load({
                           "aria-label": "提示词助手备用路由组",
                           onChange: function (e) { saveCoachConfig({ fallbackModel: e.target.value }); },
                         },
-                        [h("option", { key: "__none__", value: "" }, "不自动切换（仅醒目提醒）")].concat(
+                        [h("option", { key: "__none__", value: "" }, "跳过辅助大脑，由当前对话模型自行判断（默认）")].concat(
                           Array.from(new Set(coachModels.concat(coachFallbackModel ? [coachFallbackModel] : []))).map(function (m) {
                             return h("option", { key: m, value: m }, GROUP_LABELS[m] || m);
                           })

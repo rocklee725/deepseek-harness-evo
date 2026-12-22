@@ -825,17 +825,19 @@ export class PromptCoach {
         };
       }
       if (primaryRefused && backup.kind === 'refused') {
-        const notice = `⚠️ 辅助大脑（${targetModel}）与备用组（${fallbackModel}）均拒绝了本次整理，建议换用其他路由组或直接对话。`;
+        const refusedModel = `${targetModel} → ${fallbackModel}`;
+        const notice = `⚠️ 辅助大脑（${targetModel}）与备用组（${fallbackModel}）均拒绝了本次整理，已自动跳过，交由当前对话模型自行判断处理。`;
         return {
           mode,
           model: fallbackModel,
           enabled: true,
           refused: true,
-          refusedModel: `${targetModel} → ${fallbackModel}`,
+          skipToSelf: true,
+          refusedModel,
           notice,
           questions: [],
-          refinedPrompt: `${notice}\n\n原始回复：${backup.snippet}`,
-          checklist: ['主选与备用路由组均拒答', '可换用 group/locmodel 或直接在聊天中处理'],
+          refinedPrompt: `[已跳过辅助大脑] 请向用户简短说明「已跳过辅助大脑（${refusedModel}）」，然后直接由你（当前对话模型）自行判断并继续完成用户的原始请求。`,
+          checklist: ['辅助大脑已自动跳过', '由当前对话模型自行判断继续'],
           usedMemory,
           redactedFields,
           fallbackOffline: false,
@@ -843,24 +845,36 @@ export class PromptCoach {
         };
       }
       if (primaryRefused && backup.kind === 'error') {
-        return buildOfflineResult(
-          `⚠️ 主选辅助大脑（${targetModel}）拒绝了本次整理，且备用组（${fallbackModel}）暂不可用，已切换本地模板兜底。`,
-          true,
-          targetModel
-        );
+        const notice = `⚠️ 主选辅助大脑（${targetModel}）拒绝了本次整理，且备用组（${fallbackModel}）暂不可用，已自动跳过，交由当前对话模型自行判断处理。`;
+        return {
+          mode,
+          model: targetModel,
+          enabled: true,
+          refused: true,
+          skipToSelf: true,
+          refusedModel: targetModel,
+          notice,
+          questions: [],
+          refinedPrompt: `[已跳过辅助大脑] 请向用户简短说明「已跳过辅助大脑（${targetModel}）」，然后直接由你（当前对话模型）自行判断并继续完成用户的原始请求。`,
+          checklist: ['辅助大脑已自动跳过', '由当前对话模型自行判断继续'],
+          usedMemory,
+          redactedFields,
+          fallbackOffline: false,
+        };
       }
       if (!primaryRefused && backup.kind === 'refused') {
-        const notice = `⚠️ 主选辅助大脑（${targetModel}）调用失败，备用组（${fallbackModel}）拒绝了本次整理。`;
+        const notice = `⚠️ 主选辅助大脑（${targetModel}）调用失败且备用组（${fallbackModel}）拒答，已自动跳过，交由当前对话模型自行判断处理。`;
         return {
           mode,
           model: fallbackModel,
           enabled: true,
           refused: true,
+          skipToSelf: true,
           refusedModel: fallbackModel,
           notice,
           questions: [],
-          refinedPrompt: `${notice}\n\n原始回复：${backup.snippet}`,
-          checklist: ['主选失败且备用组拒答', '建议换用其他路由组'],
+          refinedPrompt: `[已跳过辅助大脑] 请向用户简短说明「已跳过辅助大脑（${fallbackModel}）」，然后直接由你（当前对话模型）自行判断并继续完成用户的原始请求。`,
+          checklist: ['辅助大脑已自动跳过', '由当前对话模型自行判断继续'],
           usedMemory,
           redactedFields,
           fallbackOffline: false,
@@ -874,17 +888,18 @@ export class PromptCoach {
     }
 
     if (primaryRefused) {
-      const notice = `⚠️ 辅助大脑（${targetModel}）拒绝了本次整理。可在「进化中心」换用其他路由组（如 group/locmodel / group/pojia），或配置自动切换备用组。`;
+      const notice = `⚠️ 辅助大脑（${targetModel}）拒绝了本次整理，已自动跳过，交由当前对话模型自行判断处理。`;
       return {
         mode,
         model: targetModel,
         enabled: true,
         refused: true,
+        skipToSelf: true,
         refusedModel: targetModel,
         notice,
         questions: [],
-        refinedPrompt: `${notice}\n\n原始回复：${primary.snippet}`,
-        checklist: ['辅助大脑触发拒答', '可在「进化中心」换组或设置自动切换备用组'],
+        refinedPrompt: `[已跳过辅助大脑] 请向用户简短说明「已跳过辅助大脑（${targetModel}）」，然后直接由你（当前对话模型）自行判断并继续完成用户的原始请求。`,
+        checklist: ['辅助大脑已自动跳过', '由当前对话模型自行判断继续'],
         usedMemory,
         redactedFields,
         fallbackOffline: false,

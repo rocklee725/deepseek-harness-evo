@@ -568,6 +568,7 @@ export interface PromptCoachResult {
   model: string;
   enabled: boolean;
   refused?: boolean;
+  skipToSelf?: boolean;
   refusedModel?: string;
   switchedFromModel?: string;
   notice?: string;
