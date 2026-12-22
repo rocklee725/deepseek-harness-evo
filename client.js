@@ -216,6 +216,10 @@ window.__ModuleLoader__.load({
       var memTip = memTipTuple[0];
       var setMemTip = memTipTuple[1];
 
+      var coachEnabledTuple = useState(true);
+      var coachEnabled = coachEnabledTuple[0];
+      var setCoachEnabled = coachEnabledTuple[1];
+
       var coachModelTuple = useState("group/t2");
       var coachModel = coachModelTuple[0];
       var setCoachModel = coachModelTuple[1];
@@ -315,6 +319,7 @@ window.__ModuleLoader__.load({
           var res = await fetch(API_BASE + "/api/prompt-coach");
           if (!res.ok) return;
           var data = await res.json();
+          setCoachEnabled(data.enabled !== false);
           if (data.model) setCoachModel(data.model);
           var list = Array.isArray(data.availableModels) ? data.availableModels : [];
           if (list.length > 0 || data.model) {
@@ -447,16 +452,32 @@ window.__ModuleLoader__.load({
         }, 3000);
       };
 
-      var saveCoachModel = async function (nextModel) {
-        setCoachModel(nextModel);
-        var res = await fetch(API_BASE + "/api/prompt-coach/model", {
+      var saveCoachConfig = async function (patch) {
+        var res = await fetch(API_BASE + "/api/prompt-coach/config", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ model: nextModel }),
+          body: JSON.stringify(patch),
         });
         if (res.ok) {
-          flashCoachTip("已切换并记住辅助大脑：" + nextModel);
+          var data = await res.json();
+          var nextOn = data.enabled !== false;
+          setCoachEnabled(nextOn);
+          if (data.model) setCoachModel(data.model);
+          var msg = nextOn
+            ? "随身辅助大脑已上岗（" + (data.model || coachModel) + "）"
+            : "随身辅助大脑已休息（已实时卸载，0 花费）";
+          flashTip(msg);
+          flashCoachTip(msg);
         }
+      };
+
+      var saveCoachModel = async function (nextModel) {
+        setCoachModel(nextModel);
+        await saveCoachConfig({ model: nextModel });
+      };
+
+      var toggleCoachEnabled = async function () {
+        await saveCoachConfig({ enabled: !coachEnabled });
       };
 
       var runCoach = async function (mode, useAnswers) {
@@ -714,6 +735,49 @@ window.__ModuleLoader__.load({
             ),
             h(
               "div",
+              { className: "dsh-evo-role" + (coachEnabled ? "" : " off"), style: { marginTop: "12px" } },
+              h(
+                "div",
+                { className: "dsh-evo-role-top", style: { alignItems: "center", flexWrap: "wrap", gap: "12px" } },
+                h(
+                  "div",
+                  { style: { flex: 1, minWidth: "220px" } },
+                  h("div", { className: "dsh-evo-role-name" }, "随身辅助大脑（平时对话自动生效）"),
+                  h("div", { className: "dsh-evo-role-desc" }, "打开后，直接在普通聊天框说模糊想法就能自动协助；关掉即卸载工具（0 花费）")
+                ),
+                h(
+                  "div",
+                  { style: { flex: 1, minWidth: "220px" } },
+                  h(
+                    "select",
+                    {
+                      className: "dsh-evo-select",
+                      value: coachModel,
+                      disabled: !coachEnabled,
+                      "aria-label": "随身辅助大脑路由组",
+                      onChange: function (e) { saveCoachModel(e.target.value); },
+                    },
+                    Array.from(new Set(coachModels.concat(coachModel ? [coachModel] : []))).map(function (m) {
+                      return h("option", { key: m, value: m }, GROUP_LABELS[m] || m);
+                    })
+                  )
+                ),
+                h(
+                  "div",
+                  { className: "dsh-evo-switch", onClick: toggleCoachEnabled },
+                  h("span", null, coachEnabled ? "已上岗" : "已休息"),
+                  h("button", {
+                    type: "button",
+                    role: "switch",
+                    "aria-checked": String(coachEnabled),
+                    "aria-label": "启用随身辅助大脑",
+                    className: "dsh-evo-switch-btn" + (coachEnabled ? " on" : ""),
+                  })
+                )
+              )
+            ),
+            h(
+              "div",
               { className: "dsh-evo-foot" },
               h("span", { className: "dsh-evo-tip", role: "status" }, tip),
               h("button", { type: "button", className: "dsh-evo-btn", onClick: refreshGroups }, "刷新路由组"),
@@ -929,6 +993,29 @@ window.__ModuleLoader__.load({
                   { className: "dsh-evo-coach-stack", role: "tabpanel" },
                   h(
                     "div",
+                    { className: "dsh-evo-coach-bar", style: { justifyContent: "space-between" } },
+                    h(
+                      "div",
+                      { className: "dsh-evo-role-desc" },
+                      coachEnabled
+                        ? "开启后在平时对话中自动生效，不用切换本页；这里可随时试跑或微调。"
+                        : "已休息（工具已实时卸载，0 花费）。重新打开开关即可恢复对话内辅助。"
+                    ),
+                    h(
+                      "div",
+                      { className: "dsh-evo-switch", onClick: toggleCoachEnabled },
+                      h("span", null, coachEnabled ? "已上岗" : "已休息"),
+                      h("button", {
+                        type: "button",
+                        role: "switch",
+                        "aria-checked": String(coachEnabled),
+                        "aria-label": "切换随身辅助大脑开关",
+                        className: "dsh-evo-switch-btn" + (coachEnabled ? " on" : ""),
+                      })
+                    )
+                  ),
+                  h(
+                    "div",
                     { className: "dsh-evo-coach-bar" },
                     h(
                       "div",
@@ -939,6 +1026,7 @@ window.__ModuleLoader__.load({
                         {
                           className: "dsh-evo-select",
                           value: coachModel,
+                          disabled: !coachEnabled,
                           "aria-label": "提示词助手路由组",
                           onChange: function (e) { saveCoachModel(e.target.value); },
                         },
@@ -982,8 +1070,8 @@ window.__ModuleLoader__.load({
                   h(
                     "div",
                     { className: "dsh-evo-coach-bar" },
-                    h("button", { type: "button", className: "dsh-evo-btn", disabled: coachBusy, onClick: function () { runCoach("clarify", false); } }, "① 先问我几个选择题"),
-                    h("button", { type: "button", className: "dsh-evo-btn primary", disabled: coachBusy, onClick: function () { runCoach("rewrite", false); } }, "② 直接生成专业提示词"),
+                    h("button", { type: "button", className: "dsh-evo-btn", disabled: coachBusy || !coachEnabled, onClick: function () { runCoach("clarify", false); } }, "① 先问我几个选择题"),
+                    h("button", { type: "button", className: "dsh-evo-btn primary", disabled: coachBusy || !coachEnabled, onClick: function () { runCoach("rewrite", false); } }, "② 直接生成专业提示词"),
                     h("span", { className: "dsh-evo-tip", role: "status" }, coachTip)
                   ),
                   coachQuestions.length > 0

@@ -11,6 +11,8 @@
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { EvoNotebookStore } from '../memory/notebook.js';
+import { PromptCoach } from '../prompt-coach/coach.js';
+import { MagpieTierBridge } from '../routing/magpie-bridge.js';
 import { resolveEvoRoot, } from '../types.js';
 export const name = 'evo-live-bridge';
 export const inject = [
@@ -170,6 +172,117 @@ function extractToolErrorMessage(result) {
 function getService(ctx, key) {
     return (typeof ctx.get === 'function' ? ctx.get(key) : ctx[key]);
 }
+function buildHelperBrainToolDef(promptCoach, getActiveProjectId) {
+    return {
+        name: 'evo_helper_brain',
+        description: '随身辅助大脑（由用户在「进化中心」选择开关与 Magpie 路由组）。当用户提出模糊需求、想做工具/复杂任务但说不清细节、或明确说「问问辅助大脑 / 帮我理清思路」时调用；clarify 模式输出最多 3 个大白话选择题，rewrite 模式合成清晰可执行的提示词方案。',
+        parameters: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+                draft: {
+                    type: 'string',
+                    description: '用户的原始大白话想法或需求草稿',
+                },
+                mode: {
+                    type: 'string',
+                    enum: ['clarify', 'rewrite'],
+                    description: 'clarify=先出选择题理清需求（默认）；rewrite=直接整理为可执行提示词',
+                },
+                projectId: {
+                    type: 'string',
+                    description: '可选：附带指定项目的 MEMORY.md 标识',
+                },
+            },
+            required: ['draft'],
+        },
+        output: {
+            schema: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                    enabled: { type: 'boolean' },
+                    model: { type: 'string' },
+                    mode: { type: 'string' },
+                    refinedPrompt: { type: 'string' },
+                    questions: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            additionalProperties: false,
+                            properties: {
+                                id: { type: 'string' },
+                                question: { type: 'string' },
+                                options: { type: 'array', items: { type: 'string' } },
+                            },
+                            required: ['id', 'question', 'options'],
+                        },
+                    },
+                    checklist: { type: 'array', items: { type: 'string' } },
+                    fallbackOffline: { type: 'boolean' },
+                },
+                required: [
+                    'enabled',
+                    'model',
+                    'mode',
+                    'refinedPrompt',
+                    'questions',
+                    'checklist',
+                    'fallbackOffline',
+                ],
+            },
+            render(_args, value) {
+                const lines = [];
+                if (value.enabled === false) {
+                    lines.push(String(value.refinedPrompt ?? '随身辅助大脑当前已关闭。'));
+                    return [{ type: 'text', text: lines.join('\n') }];
+                }
+                lines.push(`[随身辅助大脑 · ${String(value.model)}${value.fallbackOffline ? '（离线模板兜底）' : ''}]`);
+                const questions = Array.isArray(value.questions)
+                    ? value.questions
+                    : [];
+                if (questions.length > 0) {
+                    lines.push('建议先确认的关键选择题：');
+                    for (const q of questions) {
+                        lines.push(`- ${q.question}`);
+                        lines.push(`  选项：${q.options.join(' / ')}`);
+                    }
+                }
+                if (typeof value.refinedPrompt === 'string' && value.refinedPrompt.trim()) {
+                    lines.push('');
+                    lines.push('整理后的任务提示词：');
+                    lines.push(value.refinedPrompt.trim());
+                }
+                const checklist = Array.isArray(value.checklist)
+                    ? value.checklist
+                    : [];
+                if (checklist.length > 0) {
+                    lines.push('');
+                    lines.push(`核对点：${checklist.join('；')}`);
+                }
+                return [{ type: 'text', text: lines.join('\n') }];
+            },
+        },
+        host: 'independent',
+        timeoutMs: 30000,
+        async execute(args) {
+            const res = await promptCoach.assist({
+                draft: args.draft,
+                mode: args.mode === 'rewrite' ? 'rewrite' : 'clarify',
+                projectId: args.projectId?.trim() || getActiveProjectId(),
+            });
+            return {
+                enabled: res.enabled,
+                model: res.model,
+                mode: res.mode,
+                refinedPrompt: res.refinedPrompt,
+                questions: res.questions,
+                checklist: res.checklist,
+                fallbackOffline: res.fallbackOffline,
+            };
+        },
+    };
+}
 export function apply(ctx, config = {}) {
     const kernel = getService(ctx, 'evoKernel');
     const trajectory = getService(ctx, 'evoTrajectory');
@@ -180,6 +293,13 @@ export function apply(ctx, config = {}) {
     const existingNotebook = getService(ctx, 'evoNotebook');
     const evoRoot = resolveEvoRoot(config.evoRoot ?? kernel?.evoRoot);
     const notebook = existingNotebook ?? new EvoNotebookStore(evoRoot, kernel?.redactor);
+    const existingCoach = getService(ctx, 'evoPromptCoach');
+    const promptCoach = existingCoach ??
+        new PromptCoach(evoRoot, {
+            magpieBridge: new MagpieTierBridge({}, { evoRoot }),
+            notebook,
+            redactor: kernel?.redactor,
+        });
     const stats = readLiveStats(evoRoot);
     const maxLines = flashBooster?.config.toolOutputMaxLines ?? 60;
     let activeProjectId;
@@ -349,6 +469,63 @@ export function apply(ctx, config = {}) {
             }
             return undefined;
         });
+        // 动态注册随身辅助大脑原生工具 `evo_helper_brain`（随开关实时挂载/卸载，无需重启 DSH）
+        let activeToolsSvc;
+        let toolDisposer;
+        let injectDisposer;
+        const toolDef = buildHelperBrainToolDef(promptCoach, () => activeProjectId);
+        const syncToolRegistration = () => {
+            const enabled = promptCoach.isEnabled();
+            if (activeToolsSvc && enabled && !toolDisposer) {
+                try {
+                    const d = activeToolsSvc.register(toolDef);
+                    toolDisposer = typeof d === 'function' ? d : () => { };
+                }
+                catch {
+                    // 宿主若重复注册或拒绝时静默降级，绝不中断聊天
+                }
+            }
+            else if (!enabled && toolDisposer) {
+                try {
+                    toolDisposer();
+                }
+                catch {
+                    // ignore
+                }
+                toolDisposer = undefined;
+            }
+        };
+        const directTools = getService(ctx, 'tools');
+        if (directTools && typeof directTools.register === 'function') {
+            activeToolsSvc = directTools;
+            syncToolRegistration();
+        }
+        else if (typeof ctx.inject === 'function') {
+            const d = ctx.inject(['tools'], (tctx) => {
+                const svc = getService(tctx, 'tools');
+                if (svc && typeof svc.register === 'function') {
+                    activeToolsSvc = svc;
+                    syncToolRegistration();
+                }
+                return () => {
+                    if (toolDisposer) {
+                        try {
+                            toolDisposer();
+                        }
+                        catch {
+                            // ignore
+                        }
+                        toolDisposer = undefined;
+                    }
+                    activeToolsSvc = undefined;
+                };
+            });
+            if (typeof d === 'function')
+                injectDisposer = d;
+        }
+        const unsubscribeCoach = PromptCoach.subscribe(evoRoot, () => {
+            syncToolRegistration();
+        });
         // 可选接入 DSH 系统提示词动态上下文（缓存安全、interpolate: false）
         let disposePrompt;
         try {
@@ -358,11 +535,15 @@ export function apply(ctx, config = {}) {
                 const skillText = summaries
                     .map((s) => `- [${s.id}] ${s.name}: ${s.summary}`)
                     .join('\n');
-                return notebook.renderCompactPromptContext({
+                const base = notebook.renderCompactPromptContext({
                     projectId: activeProjectId,
                     skillSummariesText: skillText,
-                    maxTokens: 1200,
+                    maxTokens: 1100,
                 });
+                const coachHint = promptCoach.isEnabled()
+                    ? '[随身辅助大脑已上岗] 当用户需求较模糊、想做工具/复杂任务但说不清细节，或明确说「问问辅助大脑 / 帮我理清思路」时，优先调用 `evo_helper_brain` 工具在当前对话内直接协助用户梳理选择题或整理任务提示词。'
+                    : '';
+                return [base, coachHint].filter(Boolean).join('\n\n');
             };
             if (promptSvc && typeof promptSvc.context === 'function') {
                 const d = promptSvc.context({
@@ -392,6 +573,9 @@ export function apply(ctx, config = {}) {
             offSessionEvent();
             offPostExecute();
             offPreStep();
+            unsubscribeCoach();
+            toolDisposer?.();
+            injectDisposer?.();
             disposePrompt?.();
         };
     });

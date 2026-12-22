@@ -14,14 +14,31 @@ import { SecretRedactor } from '../kernel/redact.js';
 import type { EvoNotebookStore } from '../memory/notebook.js';
 import type { MagpieTierBridge } from '../routing/magpie-bridge.js';
 import type {
+  Disposer,
+  PromptCoachConfig,
   PromptCoachQuestion,
   PromptCoachRequest,
   PromptCoachResult,
 } from '../types.js';
 
 interface CoachConfigFile {
+  enabled?: boolean;
   model: string;
   updatedAt: string;
+}
+
+const coachSubscribers = new Map<string, Set<(cfg: PromptCoachConfig) => void>>();
+
+function notifyCoachSubscribers(rootKey: string, cfg: PromptCoachConfig): void {
+  const subs = coachSubscribers.get(rootKey);
+  if (!subs) return;
+  for (const fn of Array.from(subs)) {
+    try {
+      fn({ ...cfg });
+    } catch {
+      // 避免单个监听异常影响配置保存
+    }
+  }
 }
 
 interface ParsedCoachPayload {
@@ -124,11 +141,28 @@ function buildOfflinePrompt(
 }
 
 export class PromptCoach {
+  private readonly rootKey: string;
   private readonly configPath: string;
   private readonly magpieBridge: MagpieTierBridge;
   private readonly notebook: EvoNotebookStore;
   private readonly redactor: SecretRedactor;
-  private selectedModel: string;
+  private config: PromptCoachConfig;
+
+  static subscribe(evoRoot: string, listener: (cfg: PromptCoachConfig) => void): Disposer {
+    const key = nodePath.resolve(evoRoot);
+    let set = coachSubscribers.get(key);
+    if (!set) {
+      set = new Set();
+      coachSubscribers.set(key, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = coachSubscribers.get(key);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) coachSubscribers.delete(key);
+    };
+  }
 
   constructor(
     evoRoot: string,
@@ -138,45 +172,74 @@ export class PromptCoach {
       redactor?: SecretRedactor;
     }
   ) {
+    this.rootKey = nodePath.resolve(evoRoot);
     const lineageDir = nodePath.join(evoRoot, 'lineage');
     fs.mkdirSync(lineageDir, { recursive: true });
     this.configPath = nodePath.join(lineageDir, 'prompt-coach.json');
     this.magpieBridge = opts.magpieBridge;
     this.notebook = opts.notebook;
     this.redactor = opts.redactor ?? new SecretRedactor();
-    this.selectedModel = this.loadSelectedModel();
+    this.config = this.loadConfig();
   }
 
-  private loadSelectedModel(): string {
+  private loadConfig(): PromptCoachConfig {
+    const fallbackModel = this.magpieBridge.getRoster().dailyWorker.model;
     if (fs.existsSync(this.configPath)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(this.configPath, 'utf8')) as Partial<CoachConfigFile>;
-        if (typeof parsed.model === 'string' && parsed.model.trim()) {
-          return parsed.model.trim();
-        }
+        return {
+          enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
+          model: typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : fallbackModel,
+          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+        };
       } catch {
-        // 读取损坏时回退默认模型
+        // 读取损坏时回退默认配置
       }
     }
-    return this.magpieBridge.getRoster().dailyWorker.model;
+    return {
+      enabled: true,
+      model: fallbackModel,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  getConfig(): PromptCoachConfig {
+    this.config = this.loadConfig();
+    return { ...this.config };
+  }
+
+  isEnabled(): boolean {
+    return this.getConfig().enabled;
   }
 
   getSelectedModel(): string {
-    return this.selectedModel;
+    return this.getConfig().model;
+  }
+
+  updateConfig(patch: { enabled?: boolean; model?: string }): PromptCoachConfig {
+    const current = this.loadConfig();
+    const nextModel =
+      patch.model !== undefined ? patch.model.trim() : current.model;
+    if (!nextModel) {
+      throw new Error('模型路由组不能为空');
+    }
+    const next: PromptCoachConfig = {
+      enabled: typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled,
+      model: nextModel,
+      updatedAt: new Date().toISOString(),
+    };
+    this.config = next;
+    fs.writeFileSync(this.configPath, JSON.stringify(next, null, 2), 'utf8');
+    notifyCoachSubscribers(this.rootKey, next);
+    return { ...next };
+  }
+
+  setEnabled(enabled: boolean): PromptCoachConfig {
+    return this.updateConfig({ enabled });
   }
 
   setSelectedModel(model: string): string {
-    const clean = model.trim();
-    if (!clean) {
-      throw new Error('模型路由组不能为空');
-    }
-    this.selectedModel = clean;
-    const payload: CoachConfigFile = {
-      model: clean,
-      updatedAt: new Date().toISOString(),
-    };
-    fs.writeFileSync(this.configPath, JSON.stringify(payload, null, 2), 'utf8');
-    return this.selectedModel;
+    return this.updateConfig({ model }).model;
   }
 
   async assist(req: PromptCoachRequest): Promise<PromptCoachResult> {
@@ -186,7 +249,22 @@ export class PromptCoach {
     }
 
     const mode: 'clarify' | 'rewrite' = req.mode === 'clarify' ? 'clarify' : 'rewrite';
-    const targetModel = req.model?.trim() ? this.setSelectedModel(req.model) : this.selectedModel;
+    const currentCfg = this.getConfig();
+    if (!currentCfg.enabled) {
+      return {
+        mode,
+        model: currentCfg.model,
+        enabled: false,
+        questions: [],
+        refinedPrompt: '随身辅助大脑当前已关闭（休息中），未消耗任何 Token。如需使用请在「进化中心」打开开关。',
+        checklist: [],
+        usedMemory: false,
+        redactedFields: 0,
+        fallbackOffline: true,
+      };
+    }
+
+    const targetModel = req.model?.trim() ? this.setSelectedModel(req.model) : currentCfg.model;
 
     const draftRedacted = this.redactor.redactText(rawDraft);
     let redactedFields = draftRedacted.redactedFields;
@@ -258,6 +336,7 @@ export class PromptCoach {
           return {
             mode,
             model: targetModel,
+            enabled: true,
             questions: buildOfflineQuestions(draftRedacted.value),
             refinedPrompt,
             checklist: checklist.length ? checklist : ['确认结果形式', '确认改动范围与验收方式'],
@@ -271,6 +350,7 @@ export class PromptCoach {
         return {
           mode,
           model: targetModel,
+          enabled: true,
           questions,
           refinedPrompt,
           checklist: checklist.length ? checklist : ['目标清晰', '包含验收标准', '已附带个人/项目约定'],
@@ -285,6 +365,7 @@ export class PromptCoach {
       return {
         mode,
         model: targetModel,
+        enabled: true,
         questions: mode === 'clarify' ? buildOfflineQuestions(draftRedacted.value) : [],
         refinedPrompt: content,
         checklist: ['已由模型直接合成提示词'],
@@ -297,6 +378,7 @@ export class PromptCoach {
       return {
         mode,
         model: targetModel,
+        enabled: true,
         questions: mode === 'clarify' ? buildOfflineQuestions(draftRedacted.value) : [],
         refinedPrompt: buildOfflinePrompt(draftRedacted.value, safeAnswers, memoryText),
         checklist: ['当前网关不可用，已使用本地模板兜底', '补充答案后可再次合成'],

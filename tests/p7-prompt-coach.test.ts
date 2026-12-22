@@ -7,6 +7,9 @@ import {
   MagpieTierBridge,
   PromptCoach,
   createEvoRuntime,
+  liveBridgePlugin,
+  type CordisLikeContext,
+  type Disposer,
   type EvoRuntime,
 } from '../src/index.js';
 
@@ -162,13 +165,129 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
     expect(badRes.status).toBe(400);
   });
 
-  it('4. client.js 包含第 5 页签且严格保持纯 select/textarea/button（无 input/datalist）', () => {
+  it('4. client.js 包含第 5 页签与随身辅助大脑开关，严格保持纯 select/textarea/button（无 input/datalist）', () => {
     const repoRoot = nodePath.resolve(import.meta.dirname, '..');
     const clientCode = fs.readFileSync(nodePath.join(repoRoot, 'client.js'), 'utf8');
     expect(clientCode).toContain('提示词 / 需求助手');
+    expect(clientCode).toContain('随身辅助大脑（平时对话自动生效）');
     expect(clientCode).toContain('"select"');
     expect(clientCode).toContain('"textarea"');
     expect(clientCode).not.toContain('"input"');
     expect(clientCode).not.toContain('datalist');
+  });
+
+  it('5. 关闭随身辅助大脑开关后 0 请求，且 evo-live-bridge 实时卸载/重挂 evo_helper_brain 与提示词指引', async () => {
+    let httpCalls = 0;
+    const mockFetch: typeof fetch = async () => {
+      httpCalls += 1;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  questions: [{ id: 'q1', question: '目标是什么？', options: ['工具', '脚本'] }],
+                  refinedPrompt: '已整理需求',
+                  checklist: ['确认目标'],
+                }),
+              },
+            },
+          ],
+          usage: { total_tokens: 60 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    runtime = createEvoRuntime(evoRoot);
+    const bridge = new MagpieTierBridge({}, { evoRoot, fetchImpl: mockFetch });
+    const coach = new PromptCoach(evoRoot, { magpieBridge: bridge, notebook: runtime.notebook });
+
+    // 先测试开关关闭时 0 次 HTTP 请求
+    coach.setEnabled(false);
+    const offRes = await coach.assist({ draft: '做个小工具', mode: 'clarify' });
+    expect(offRes.enabled).toBe(false);
+    expect(httpCalls).toBe(0);
+
+    // 打开后测试 live-bridge 实时注册、执行、动态提示词注入及热卸载/热重挂
+    coach.setEnabled(true);
+    const tools = new Map<string, any>();
+    const promptTexts: Array<() => string> = [];
+    const disposers: Disposer[] = [];
+    const mockCtx: CordisLikeContext = {
+      get: (k: string) => {
+        if (k === 'evoKernel') return { evoRoot, redactor: runtime!.redactor };
+        if (k === 'evoTrajectory') return runtime!.trajectory;
+        if (k === 'evoSkillLoop') return runtime!.skills;
+        if (k === 'evoMemory') return runtime!.memory;
+        if (k === 'evoTelemetry') return runtime!.telemetry;
+        if (k === 'evoFlashBooster') return runtime!.flashBooster;
+        if (k === 'evoVaccine') return runtime!.vaccine;
+        if (k === 'evoNotebook') return runtime!.notebook;
+        if (k === 'evoPromptCoach') return coach;
+        if (k === 'tools') {
+          return {
+            register(def: any) {
+              tools.set(def.name, def);
+              return () => {
+                tools.delete(def.name);
+              };
+            },
+          };
+        }
+        if (k === 'systemPrompt') {
+          return {
+            context(reg: { text: () => string }) {
+              promptTexts.push(reg.text);
+              return () => {};
+            },
+          };
+        }
+        return undefined;
+      },
+      on: () => () => {},
+      effect: (cb) => {
+        const d = cb();
+        if (typeof d === 'function') disposers.push(d);
+        return () => {};
+      },
+    };
+
+    liveBridgePlugin.apply(mockCtx, { evoRoot });
+    expect(tools.has('evo_helper_brain')).toBe(true);
+    expect(promptTexts[0]!()).toContain('evo_helper_brain');
+
+    const tool = tools.get('evo_helper_brain');
+    const out = await tool.execute({ draft: '想做个自动整理工具', mode: 'clarify' });
+    expect(out.enabled).toBe(true);
+    expect(out.questions.length).toBe(1);
+    const rendered = tool.output.render({ draft: '想做个自动整理工具' }, out);
+    expect(rendered[0].text).toContain('随身辅助大脑');
+    expect(httpCalls).toBe(1);
+
+    // 运行时关闭开关 -> 无需重启立即卸载工具并清空指引
+    coach.updateConfig({ enabled: false });
+    expect(tools.has('evo_helper_brain')).toBe(false);
+    expect(promptTexts[0]!()).not.toContain('evo_helper_brain');
+
+    // 重新打开 -> 无需重启立即重新挂载
+    coach.updateConfig({ enabled: true, model: 'group/pojia' });
+    expect(tools.has('evo_helper_brain')).toBe(true);
+    expect(promptTexts[0]!()).toContain('evo_helper_brain');
+
+    for (const d of disposers) d();
+    expect(tools.has('evo_helper_brain')).toBe(false);
+
+    // 看板 API /api/prompt-coach/config 端到端切换开关与模型
+    const { url } = await runtime.dashboard.start(0);
+    const cfgRes = await fetch(`${url}/api/prompt-coach/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false, model: 'group/locmodel' }),
+    });
+    expect(cfgRes.status).toBe(200);
+    const cfg = (await cfgRes.json()) as { enabled: boolean; model: string };
+    expect(cfg.enabled).toBe(false);
+    expect(cfg.model).toBe('group/locmodel');
   });
 });

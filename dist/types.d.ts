@@ -152,6 +152,7 @@ export interface CordisLikeContext {
     on(event: string, listener: (...args: any[]) => unknown): Disposer;
     waterfall?(event: string, ...args: any[]): unknown;
     effect(callback: () => Disposer | void): Disposer;
+    inject?(deps: string[], callback: (ctx: CordisLikeContext) => Disposer | void): Disposer | void;
     get?(key: string): unknown;
     set?(key: string, value: unknown): void;
     provide?(key: string, value: unknown): void;
@@ -433,9 +434,15 @@ export interface PromptCoachRequest {
         answer: string;
     }>;
 }
+export interface PromptCoachConfig {
+    enabled: boolean;
+    model: string;
+    updatedAt: string;
+}
 export interface PromptCoachResult {
     mode: 'clarify' | 'rewrite';
     model: string;
+    enabled: boolean;
     questions: PromptCoachQuestion[];
     refinedPrompt: string;
     checklist: string[];

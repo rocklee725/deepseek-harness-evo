@@ -10,20 +10,29 @@
 import { SecretRedactor } from '../kernel/redact.js';
 import type { EvoNotebookStore } from '../memory/notebook.js';
 import type { MagpieTierBridge } from '../routing/magpie-bridge.js';
-import type { PromptCoachRequest, PromptCoachResult } from '../types.js';
+import type { Disposer, PromptCoachConfig, PromptCoachRequest, PromptCoachResult } from '../types.js';
 export declare class PromptCoach {
+    private readonly rootKey;
     private readonly configPath;
     private readonly magpieBridge;
     private readonly notebook;
     private readonly redactor;
-    private selectedModel;
+    private config;
+    static subscribe(evoRoot: string, listener: (cfg: PromptCoachConfig) => void): Disposer;
     constructor(evoRoot: string, opts: {
         magpieBridge: MagpieTierBridge;
         notebook: EvoNotebookStore;
         redactor?: SecretRedactor;
     });
-    private loadSelectedModel;
+    private loadConfig;
+    getConfig(): PromptCoachConfig;
+    isEnabled(): boolean;
     getSelectedModel(): string;
+    updateConfig(patch: {
+        enabled?: boolean;
+        model?: string;
+    }): PromptCoachConfig;
+    setEnabled(enabled: boolean): PromptCoachConfig;
     setSelectedModel(model: string): string;
     assist(req: PromptCoachRequest): Promise<PromptCoachResult>;
 }

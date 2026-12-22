@@ -217,6 +217,21 @@ function renderDashboardHtml(): string {
             <select id="mdl-escalation" class="dsh-evo-select" aria-label="1号顶级救场路由组"></select>
           </div>
         </div>
+        <div class="dsh-evo-role-card" id="card-coachRole" style="margin-top:12px;">
+          <div class="dsh-evo-role-top" style="align-items:center;flex-wrap:wrap;gap:12px;">
+            <div style="min-width:220px;flex:1;">
+              <div class="dsh-evo-role-name">随身辅助大脑（平时对话自动生效）</div>
+              <div class="dsh-evo-role-desc">打开后，直接在普通聊天框说模糊想法就能自动协助；关掉即卸载工具（0 花费）</div>
+            </div>
+            <div style="min-width:220px;flex:1;">
+              <select id="mdl-coach" class="dsh-evo-select" aria-label="随身辅助大脑路由组" onchange="saveCoachConfig({ model: this.value })"></select>
+            </div>
+            <div class="dsh-evo-switch" onclick="toggleCoachEnabled()">
+              <span id="txt-coach">已上岗</span>
+              <button type="button" role="switch" id="sw-coach" class="dsh-evo-switch-btn on" aria-checked="true" aria-label="启用随身辅助大脑"></button>
+            </div>
+          </div>
+        </div>
         <div class="dsh-evo-roster-foot">
           <span id="rosterTip" class="dsh-evo-status-msg" role="status"></span>
           <button class="dsh-evo-btn" onclick="refreshGroups()">刷新路由组</button>
@@ -295,6 +310,13 @@ function renderDashboardHtml(): string {
 
         <div id="pane-coach" role="tabpanel" hidden>
           <div class="dsh-evo-coach-stack">
+            <div class="dsh-evo-coach-bar" style="justify-content:space-between;">
+              <div class="dsh-evo-role-desc" id="coachModeHint">开启后在平时对话中自动生效，不用切换本页；这里可随时试跑或微调。</div>
+              <div class="dsh-evo-switch" onclick="toggleCoachEnabled()">
+                <span id="txt-coach-tab">已上岗</span>
+                <button type="button" role="switch" id="sw-coach-tab" class="dsh-evo-switch-btn on" aria-checked="true" aria-label="切换随身辅助大脑开关"></button>
+              </div>
+            </div>
             <div class="dsh-evo-coach-bar">
               <div style="flex:1;min-width:220px;">
                 <div class="dsh-evo-role-desc" style="margin-bottom:4px;">选择辅助大脑（Magpie 路由组，切换即记住）</div>
@@ -344,6 +366,8 @@ function renderDashboardHtml(): string {
     let projMemLimit = 2400;
     let coachQuestions = [];
     let coachAnswers = {};
+    let coachEnabled = true;
+    let coachModel = 'group/t2';
     const GROUP_LABELS = {
       'group/t2': 'group/t2 — T2 强力与免费（DeepSeek Flash 优先）',
       'group/t1': 'group/t1 — T1 一流（异构主力）',
@@ -382,27 +406,74 @@ function renderDashboardHtml(): string {
       el.textContent = msg;
       setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 3000);
     }
+    function renderCoachControls(models) {
+      const list = Array.from(new Set([...(models || currentGroups || []), coachModel].filter(Boolean)));
+      ['mdl-coach', 'coachModelSelect'].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.innerHTML = list.map(m => '<option value="'+esc(m)+'">'+esc(GROUP_LABELS[m] || m)+'</option>').join('');
+        el.value = coachModel;
+        el.disabled = !coachEnabled;
+      });
+      const card = document.getElementById('card-coachRole');
+      if (card) card.className = 'dsh-evo-role-card' + (coachEnabled ? '' : ' off');
+      ['sw-coach', 'sw-coach-tab'].forEach(id => {
+        const sw = document.getElementById(id);
+        if (!sw) return;
+        sw.className = 'dsh-evo-switch-btn' + (coachEnabled ? ' on' : '');
+        sw.setAttribute('aria-checked', String(coachEnabled));
+      });
+      ['txt-coach', 'txt-coach-tab'].forEach(id => {
+        const tx = document.getElementById(id);
+        if (tx) tx.textContent = coachEnabled ? '已上岗' : '已休息';
+      });
+      const hint = document.getElementById('coachModeHint');
+      if (hint) {
+        hint.textContent = coachEnabled
+          ? '开启后在平时对话中自动生效，不用切换本页；这里可随时试跑或微调。'
+          : '已休息（工具已实时卸载，0 花费）。重新打开开关即可恢复对话内辅助。';
+      }
+      ['coachClarifyBtn', 'coachRewriteBtn'].forEach(id => {
+        const b = document.getElementById(id);
+        if (b) b.disabled = !coachEnabled;
+      });
+    }
     async function loadCoachMeta() {
       const res = await fetch('/api/prompt-coach');
       if (!res.ok) return;
       const data = await res.json();
-      const models = Array.from(new Set([...(data.availableModels || currentGroups || []), data.model].filter(Boolean)));
-      const mSel = document.getElementById('coachModelSelect');
-      mSel.innerHTML = models.map(m => '<option value="'+esc(m)+'">'+esc(GROUP_LABELS[m] || m)+'</option>').join('');
-      if (data.model) mSel.value = data.model;
+      coachEnabled = data.enabled !== false;
+      if (data.model) coachModel = data.model;
+      renderCoachControls(data.availableModels || currentGroups || []);
       const projects = Array.isArray(data.projects) ? data.projects : [];
       const pSel = document.getElementById('coachProjSelect');
-      pSel.innerHTML = '<option value="">仅附带全局 USER.md</option>' +
-        projects.map(p => '<option value="'+esc(p.projectId)+'">'+esc(p.projectId)+'（附带项目 MEMORY.md）</option>').join('');
+      if (pSel) {
+        pSel.innerHTML = '<option value="">仅附带全局 USER.md</option>' +
+          projects.map(p => '<option value="'+esc(p.projectId)+'">'+esc(p.projectId)+'（附带项目 MEMORY.md）</option>').join('');
+      }
+    }
+    async function saveCoachConfig(patch) {
+      const res = await fetch('/api/prompt-coach/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        coachEnabled = data.enabled !== false;
+        if (data.model) coachModel = data.model;
+        renderCoachControls(currentGroups);
+        const msg = coachEnabled ? ('随身辅助大脑已上岗（' + coachModel + '）') : '随身辅助大脑已休息（已实时卸载，0 花费）';
+        showTip(msg);
+        flashCoachTip(msg);
+      }
+    }
+    async function toggleCoachEnabled() {
+      await saveCoachConfig({ enabled: !coachEnabled });
     }
     async function saveCoachModel(model) {
       if (!model) return;
-      const res = await fetch('/api/prompt-coach/model', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model }),
-      });
-      if (res.ok) flashCoachTip('已切换并记住辅助大脑：' + model);
+      await saveCoachConfig({ model });
     }
     function renderCoachQuestions() {
       const wrap = document.getElementById('coachQuestionsWrap');
@@ -708,6 +779,7 @@ function renderDashboardHtml(): string {
     document.getElementById('userMemBox').addEventListener('input', updateMemCounters);
     document.getElementById('projMemBox').addEventListener('input', updateMemCounters);
     load();
+    loadCoachMeta();
   </script>
 </body>
 </html>`;
@@ -913,8 +985,10 @@ export class EvolutionDashboardServer {
           this.magpieBridge
             .listAvailableModels()
             .then(({ models, gatewayReachable }) => {
+              const cfg = this.promptCoach.getConfig();
               this.sendJson(res, 200, {
-                model: this.promptCoach.getSelectedModel(),
+                enabled: cfg.enabled,
+                model: cfg.model,
                 availableModels: models,
                 gatewayReachable,
                 projects: this.notebook.listProjects(),
@@ -923,6 +997,23 @@ export class EvolutionDashboardServer {
             .catch((e) => {
               this.sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
             });
+          return;
+        }
+
+        if (method === 'POST' && url.pathname === '/api/prompt-coach/config') {
+          let body = '';
+          req.on('data', (chunk) => {
+            body += String(chunk);
+          });
+          req.on('end', () => {
+            try {
+              const parsed = JSON.parse(body || '{}') as { enabled?: boolean; model?: string };
+              const updated = this.promptCoach.updateConfig(parsed);
+              this.sendJson(res, 200, updated);
+            } catch (e) {
+              this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+            }
+          });
           return;
         }
 
@@ -938,8 +1029,8 @@ export class EvolutionDashboardServer {
                 this.sendJson(res, 400, { error: 'model 不能为空' });
                 return;
               }
-              const model = this.promptCoach.setSelectedModel(parsed.model);
-              this.sendJson(res, 200, { model });
+              const updated = this.promptCoach.updateConfig({ model: parsed.model });
+              this.sendJson(res, 200, { enabled: updated.enabled, model: updated.model });
             } catch (e) {
               this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
             }
