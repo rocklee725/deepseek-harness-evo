@@ -15,10 +15,11 @@ import type { EvolutionGatekeeper } from '../gatekeeper/gatekeeper.js';
 import type { ImmutableKernelLock } from '../kernel/lock.js';
 import { EvoNotebookStore } from '../memory/notebook.js';
 import { readLiveStats } from '../plugins/live-bridge.js';
+import { PromptCoach } from '../prompt-coach/coach.js';
 import { MagpieTierBridge } from '../routing/magpie-bridge.js';
 import type { SkillLoopManager } from '../skill-loop/manager.js';
 import type { VaccineEngine } from '../vaccine/engine.js';
-import type { AutonomyLevel, DashboardOverview } from '../types.js';
+import type { AutonomyLevel, DashboardOverview, PromptCoachRequest } from '../types.js';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -124,6 +125,14 @@ function renderDashboardHtml(): string {
     .dsh-evo-mem-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .dsh-evo-mem-count { font-size: 12px; color: var(--dsh-evo-muted); font-variant-numeric: tabular-nums; }
     .dsh-evo-textarea { width: 100%; min-height: 220px; resize: vertical; border-radius: 8px; border: 1px solid var(--dsh-evo-line-strong); background: var(--dsh-evo-bg); color: var(--dsh-evo-text); padding: 10px 12px; font: 400 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .dsh-evo-coach-stack { display: grid; gap: 12px; }
+    .dsh-evo-coach-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .dsh-evo-coach-q { background: var(--dsh-evo-surface); border: 1px solid var(--dsh-evo-line); border-radius: 10px; padding: 12px 14px; display: grid; gap: 8px; }
+    .dsh-evo-coach-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+    .dsh-evo-opt-btn { border: 1px solid var(--dsh-evo-line-strong); background: var(--dsh-evo-bg); color: var(--dsh-evo-secondary); padding: 6px 12px; border-radius: 999px; font-size: 12.5px; cursor: pointer; transition: border-color .15s, background .15s, color .15s; }
+    .dsh-evo-opt-btn:hover { color: var(--dsh-evo-text); border-color: var(--dsh-evo-accent); }
+    .dsh-evo-opt-btn.selected { background: rgba(59,130,246,0.18); border-color: var(--dsh-evo-accent); color: var(--dsh-evo-text); font-weight: 600; }
+    .dsh-evo-checklist { margin: 0; padding-left: 18px; color: var(--dsh-evo-secondary); font-size: 12.5px; display: grid; gap: 4px; }
     @media (max-width: 900px) {
       .dsh-evo-metric.secondary { grid-column: span 6; }
       .dsh-evo-roster-grid, .dsh-evo-mem-grid { grid-template-columns: 1fr; }
@@ -221,6 +230,7 @@ function renderDashboardHtml(): string {
           <button id="tab-skills" class="dsh-evo-tab" role="tab" aria-selected="false" onclick="switchTab('skills')">技能手册与血缘</button>
           <button id="tab-reports" class="dsh-evo-tab" role="tab" aria-selected="false" onclick="switchTab('reports')">每日进化战报</button>
           <button id="tab-memory" class="dsh-evo-tab" role="tab" aria-selected="false" onclick="switchTab('memory')">记忆本（USER / 项目）</button>
+          <button id="tab-coach" class="dsh-evo-tab" role="tab" aria-selected="false" onclick="switchTab('coach')">提示词 / 需求助手</button>
         </div>
 
         <div id="pane-proposals" role="tabpanel">
@@ -282,6 +292,46 @@ function renderDashboardHtml(): string {
             </div>
           </div>
         </div>
+
+        <div id="pane-coach" role="tabpanel" hidden>
+          <div class="dsh-evo-coach-stack">
+            <div class="dsh-evo-coach-bar">
+              <div style="flex:1;min-width:220px;">
+                <div class="dsh-evo-role-desc" style="margin-bottom:4px;">选择辅助大脑（Magpie 路由组，切换即记住）</div>
+                <select id="coachModelSelect" class="dsh-evo-select" aria-label="提示词助手路由组" onchange="saveCoachModel(this.value)"></select>
+              </div>
+              <div style="flex:1;min-width:200px;">
+                <div class="dsh-evo-role-desc" style="margin-bottom:4px;">附带记忆本范围（自动带上 USER.md）</div>
+                <select id="coachProjSelect" class="dsh-evo-select" aria-label="附带项目记忆本"></select>
+              </div>
+            </div>
+
+            <div>
+              <div class="dsh-evo-role-desc" style="margin-bottom:6px;">把你的模糊想法用大白话写下来（会自动脱敏）</div>
+              <textarea id="coachDraft" class="dsh-evo-textarea" style="min-height:110px;" placeholder="例如：帮我做个能自动整理文件夹里发票和 PDF 的小工具，但我不确定怎么做最省事。"></textarea>
+            </div>
+
+            <div class="dsh-evo-coach-bar">
+              <button id="coachClarifyBtn" class="dsh-evo-btn" onclick="runCoach('clarify')">① 先问我几个选择题</button>
+              <button id="coachRewriteBtn" class="dsh-evo-btn primary" onclick="runCoach('rewrite')">② 直接生成专业提示词</button>
+              <span id="coachTip" class="dsh-evo-status-msg" role="status"></span>
+            </div>
+
+            <div id="coachQuestionsWrap" class="dsh-evo-coach-stack" hidden></div>
+
+            <div class="dsh-evo-mem-card">
+              <div class="dsh-evo-mem-bar">
+                <div>
+                  <div class="dsh-evo-role-name">整理后的专业提示词</div>
+                  <div id="coachMeta" class="dsh-evo-role-desc">生成后可一键复制，直接粘到 DSH 对话框发送</div>
+                </div>
+                <button class="dsh-evo-btn" onclick="copyCoachOutput()">一键复制提示词</button>
+              </div>
+              <textarea id="coachOutput" class="dsh-evo-textarea" style="min-height:180px;" readonly placeholder="这里会出现帮你整理好的提示词…"></textarea>
+              <ul id="coachChecklist" class="dsh-evo-checklist"></ul>
+            </div>
+          </div>
+        </div>
       </section>
     </div>
   </div>
@@ -292,6 +342,8 @@ function renderDashboardHtml(): string {
     let currentProjectId = '';
     let userMemLimit = 1500;
     let projMemLimit = 2400;
+    let coachQuestions = [];
+    let coachAnswers = {};
     const GROUP_LABELS = {
       'group/t2': 'group/t2 — T2 强力与免费（DeepSeek Flash 优先）',
       'group/t1': 'group/t1 — T1 一流（异构主力）',
@@ -309,7 +361,7 @@ function renderDashboardHtml(): string {
       return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     }
     function switchTab(tab) {
-      ['proposals', 'skills', 'reports', 'memory'].forEach(t => {
+      ['proposals', 'skills', 'reports', 'memory', 'coach'].forEach(t => {
         const active = t === tab;
         const btn = document.getElementById('tab-' + t);
         const pane = document.getElementById('pane-' + t);
@@ -319,6 +371,110 @@ function renderDashboardHtml(): string {
       });
       if (tab === 'memory') {
         loadMemory(currentProjectId);
+      }
+      if (tab === 'coach') {
+        loadCoachMeta();
+      }
+    }
+    function flashCoachTip(msg) {
+      const el = document.getElementById('coachTip');
+      if (!el) return;
+      el.textContent = msg;
+      setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 3000);
+    }
+    async function loadCoachMeta() {
+      const res = await fetch('/api/prompt-coach');
+      if (!res.ok) return;
+      const data = await res.json();
+      const models = Array.from(new Set([...(data.availableModels || currentGroups || []), data.model].filter(Boolean)));
+      const mSel = document.getElementById('coachModelSelect');
+      mSel.innerHTML = models.map(m => '<option value="'+esc(m)+'">'+esc(GROUP_LABELS[m] || m)+'</option>').join('');
+      if (data.model) mSel.value = data.model;
+      const projects = Array.isArray(data.projects) ? data.projects : [];
+      const pSel = document.getElementById('coachProjSelect');
+      pSel.innerHTML = '<option value="">仅附带全局 USER.md</option>' +
+        projects.map(p => '<option value="'+esc(p.projectId)+'">'+esc(p.projectId)+'（附带项目 MEMORY.md）</option>').join('');
+    }
+    async function saveCoachModel(model) {
+      if (!model) return;
+      const res = await fetch('/api/prompt-coach/model', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model }),
+      });
+      if (res.ok) flashCoachTip('已切换并记住辅助大脑：' + model);
+    }
+    function renderCoachQuestions() {
+      const wrap = document.getElementById('coachQuestionsWrap');
+      if (!coachQuestions.length) {
+        wrap.hidden = true;
+        wrap.innerHTML = '';
+        return;
+      }
+      wrap.hidden = false;
+      const cards = coachQuestions.map(q => {
+        const btns = (q.options || []).map(opt => {
+          const sel = coachAnswers[q.id] === opt;
+          return '<button type="button" class="dsh-evo-opt-btn'+(sel ? ' selected' : '')+'" onclick="pickCoachOpt(\\''+esc(q.id)+'\\', \\''+esc(opt)+'\\')">'+esc(opt)+'</button>';
+        }).join('');
+        return '<div class="dsh-evo-coach-q"><div class="dsh-evo-role-name">'+esc(q.question)+'</div><div class="dsh-evo-coach-opts">'+btns+'</div></div>';
+      }).join('');
+      wrap.innerHTML = cards + '<div><button type="button" class="dsh-evo-btn primary" onclick="runCoach(\\'rewrite\\', true)">按我的选择合成最终提示词</button></div>';
+    }
+    function pickCoachOpt(qid, opt) {
+      coachAnswers[qid] = opt;
+      renderCoachQuestions();
+    }
+    async function runCoach(mode, useAnswers) {
+      const draft = (document.getElementById('coachDraft').value || '').trim();
+      if (!draft) {
+        flashCoachTip('请先写一句你的想法或需求');
+        return;
+      }
+      const model = document.getElementById('coachModelSelect').value;
+      const projectId = document.getElementById('coachProjSelect').value;
+      const answers = useAnswers
+        ? coachQuestions.filter(q => coachAnswers[q.id]).map(q => ({ question: q.question, answer: coachAnswers[q.id] }))
+        : [];
+      const b1 = document.getElementById('coachClarifyBtn');
+      const b2 = document.getElementById('coachRewriteBtn');
+      b1.disabled = true; b2.disabled = true;
+      flashCoachTip(mode === 'clarify' ? '正在帮你出选择题…' : '正在整理专业提示词…');
+      try {
+        const res = await fetch('/api/prompt-coach', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ draft, mode, model, projectId, answers }),
+        });
+        if (!res.ok) {
+          flashCoachTip('生成失败，请检查输入');
+          return;
+        }
+        const data = await res.json();
+        document.getElementById('coachOutput').value = data.refinedPrompt || '';
+        const list = Array.isArray(data.checklist) ? data.checklist : [];
+        document.getElementById('coachChecklist').innerHTML = list.map(i => '<li>'+esc(i)+'</li>').join('');
+        document.getElementById('coachMeta').textContent = (data.fallbackOffline ? '离线模板兜底' : ('已由 ' + data.model + ' 生成')) +
+          (data.usedMemory ? ' · 已附带记忆本' : '');
+        if (mode === 'clarify') {
+          coachQuestions = Array.isArray(data.questions) ? data.questions : [];
+          coachAnswers = {};
+          renderCoachQuestions();
+        }
+        flashCoachTip(data.fallbackOffline ? '网关暂不可用，已用本地模板兜底' : '已生成完毕，可一键复制');
+      } finally {
+        b1.disabled = false; b2.disabled = false;
+      }
+    }
+    async function copyCoachOutput() {
+      const txt = document.getElementById('coachOutput').value || '';
+      if (!txt) { flashCoachTip('还没有可复制的内容'); return; }
+      try {
+        await navigator.clipboard.writeText(txt);
+        flashCoachTip('已复制到剪贴板');
+      } catch {
+        document.getElementById('coachOutput').select();
+        flashCoachTip('请按 Ctrl+C 复制');
       }
     }
     function updateMemCounters() {
@@ -567,6 +723,7 @@ export class EvolutionDashboardServer {
   private readonly dreamer?: EvoDreamer;
   private readonly magpieBridge: MagpieTierBridge;
   private readonly notebook: EvoNotebookStore;
+  private readonly promptCoach: PromptCoach;
   private server?: http.Server;
   private retryTimer?: NodeJS.Timeout;
   private stopped = false;
@@ -582,6 +739,7 @@ export class EvolutionDashboardServer {
       dreamer?: EvoDreamer;
       magpieBridge?: MagpieTierBridge;
       notebook?: EvoNotebookStore;
+      promptCoach?: PromptCoach;
     }
   ) {
     this.evoRoot = evoRoot;
@@ -593,6 +751,12 @@ export class EvolutionDashboardServer {
     this.dreamer = opts.dreamer;
     this.magpieBridge = opts.magpieBridge ?? new MagpieTierBridge();
     this.notebook = opts.notebook ?? new EvoNotebookStore(evoRoot);
+    this.promptCoach =
+      opts.promptCoach ??
+      new PromptCoach(evoRoot, {
+        magpieBridge: this.magpieBridge,
+        notebook: this.notebook,
+      });
   }
 
   buildOverview(): DashboardOverview {
@@ -738,6 +902,65 @@ export class EvolutionDashboardServer {
               }
               const saved = this.notebook.writeProjectMemory(parsed.projectId, parsed.content ?? '');
               this.sendJson(res, 200, saved);
+            } catch (e) {
+              this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+            }
+          });
+          return;
+        }
+
+        if (method === 'GET' && url.pathname === '/api/prompt-coach') {
+          this.magpieBridge
+            .listAvailableModels()
+            .then(({ models, gatewayReachable }) => {
+              this.sendJson(res, 200, {
+                model: this.promptCoach.getSelectedModel(),
+                availableModels: models,
+                gatewayReachable,
+                projects: this.notebook.listProjects(),
+              });
+            })
+            .catch((e) => {
+              this.sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+            });
+          return;
+        }
+
+        if (method === 'POST' && url.pathname === '/api/prompt-coach/model') {
+          let body = '';
+          req.on('data', (chunk) => {
+            body += String(chunk);
+          });
+          req.on('end', () => {
+            try {
+              const parsed = JSON.parse(body || '{}') as { model?: string };
+              if (!parsed.model || !parsed.model.trim()) {
+                this.sendJson(res, 400, { error: 'model 不能为空' });
+                return;
+              }
+              const model = this.promptCoach.setSelectedModel(parsed.model);
+              this.sendJson(res, 200, { model });
+            } catch (e) {
+              this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+            }
+          });
+          return;
+        }
+
+        if (method === 'POST' && url.pathname === '/api/prompt-coach') {
+          let body = '';
+          req.on('data', (chunk) => {
+            body += String(chunk);
+          });
+          req.on('end', () => {
+            try {
+              const parsed = JSON.parse(body || '{}') as PromptCoachRequest;
+              this.promptCoach
+                .assist(parsed)
+                .then((result) => this.sendJson(res, 200, result))
+                .catch((e) => {
+                  this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+                });
             } catch (e) {
               this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
             }

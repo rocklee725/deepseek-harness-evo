@@ -8,6 +8,7 @@ import type { FlashBooster } from '../flash-booster/booster.js';
 import type { EvolutionGatekeeper } from '../gatekeeper/gatekeeper.js';
 import type { ImmutableKernelLock } from '../kernel/lock.js';
 import { EvoNotebookStore } from '../memory/notebook.js';
+import { PromptCoach } from '../prompt-coach/coach.js';
 import { MagpieTierBridge } from '../routing/magpie-bridge.js';
 import type { SkillLoopManager } from '../skill-loop/manager.js';
 import type { VaccineEngine } from '../vaccine/engine.js';
@@ -66,6 +67,11 @@ export function apply(ctx: CordisLikeContext, config: DashboardPluginConfig = {}
   ) as EvoNotebookStore | undefined;
   const notebook = existingNotebook ?? new EvoNotebookStore(evoRoot, kernel?.redactor);
   const magpieBridge = new MagpieTierBridge(config.magpie, { evoRoot });
+  const promptCoach = new PromptCoach(evoRoot, {
+    magpieBridge,
+    notebook,
+    redactor: kernel?.redactor,
+  });
   const dashboard = new EvolutionDashboardServer(evoRoot, {
     kernelLock,
     skillManager: skillLoop,
@@ -75,6 +81,7 @@ export function apply(ctx: CordisLikeContext, config: DashboardPluginConfig = {}
     dreamer,
     magpieBridge,
     notebook,
+    promptCoach,
   });
 
   if (config.autoStart) {

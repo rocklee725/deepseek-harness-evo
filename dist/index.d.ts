@@ -17,6 +17,7 @@ export { EvolutionGatekeeper } from './gatekeeper/gatekeeper.js';
 export { EvoDreamer } from './dreamer/dreamer.js';
 export { DEFAULT_META_CONFIG, MetaOptimizer } from './meta/optimizer.js';
 export { BUILTIN_MAGPIE_MODELS, DEFAULT_MAGPIE_ROUTING, MagpieTierBridge, } from './routing/magpie-bridge.js';
+export { PromptCoach } from './prompt-coach/coach.js';
 export { EvolutionDashboardServer } from './dashboard/server.js';
 export * as kernelPlugin from './plugins/kernel.js';
 export * as trajectoryPlugin from './plugins/trajectory.js';
@@ -47,6 +48,7 @@ import { EvolutionGatekeeper } from './gatekeeper/gatekeeper.js';
 import { EvoDreamer } from './dreamer/dreamer.js';
 import { MetaOptimizer } from './meta/optimizer.js';
 import { MagpieTierBridge } from './routing/magpie-bridge.js';
+import { PromptCoach } from './prompt-coach/coach.js';
 import { EvolutionDashboardServer } from './dashboard/server.js';
 import { type CordisLikeContext, type Disposer, type FlashBoosterConfig, type MagpieTierRoutingConfig } from './types.js';
 /**
@@ -75,6 +77,7 @@ export interface EvoRuntime {
     dreamer: EvoDreamer;
     metaOptimizer: MetaOptimizer;
     magpieBridge: MagpieTierBridge;
+    promptCoach: PromptCoach;
     dashboard: EvolutionDashboardServer;
     close(): void;
 }

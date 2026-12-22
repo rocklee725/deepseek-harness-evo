@@ -111,6 +111,13 @@ window.__ModuleLoader__.load({
       ".dsh-evo-mem-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}",
       ".dsh-evo-mem-count{font-size:12px;color:var(--dsh-evo-muted);font-variant-numeric:tabular-nums;}",
       ".dsh-evo-textarea{width:100%;min-height:220px;resize:vertical;border-radius:8px;border:1px solid var(--dsh-evo-line-strong);background:var(--dsh-evo-bg);color:var(--dsh-evo-text);padding:10px 12px;font:400 13px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}",
+      ".dsh-evo-coach-stack{display:grid;gap:12px;}",
+      ".dsh-evo-coach-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}",
+      ".dsh-evo-coach-q{background:var(--dsh-evo-surface);border:1px solid var(--dsh-evo-line);border-radius:10px;padding:12px 14px;display:grid;gap:8px;}",
+      ".dsh-evo-coach-opts{display:flex;flex-wrap:wrap;gap:8px;}",
+      ".dsh-evo-opt-btn{border:1px solid var(--dsh-evo-line-strong);background:var(--dsh-evo-bg);color:var(--dsh-evo-secondary);padding:6px 12px;border-radius:999px;font-size:12.5px;cursor:pointer;}",
+      ".dsh-evo-opt-btn.selected{background:rgba(59,130,246,.18);border-color:var(--dsh-evo-accent);color:var(--dsh-evo-text);font-weight:600;}",
+      ".dsh-evo-checklist{margin:0;padding-left:18px;color:var(--dsh-evo-secondary);font-size:12.5px;display:grid;gap:4px;}",
       "@media (max-width:900px){.dsh-evo-metric.secondary{grid-column:span 6;}.dsh-evo-roster,.dsh-evo-mem-grid{grid-template-columns:1fr;}}",
       "@media (max-width:600px){.dsh-evo-shell{padding:16px;}.dsh-evo-metric.primary,.dsh-evo-metric.secondary{grid-column:span 12;}}",
     ].join("\n");
@@ -209,6 +216,50 @@ window.__ModuleLoader__.load({
       var memTip = memTipTuple[0];
       var setMemTip = memTipTuple[1];
 
+      var coachModelTuple = useState("group/t2");
+      var coachModel = coachModelTuple[0];
+      var setCoachModel = coachModelTuple[1];
+
+      var coachModelsTuple = useState(["group/t2", "group/t1", "group/t0", "group/tier-auto", "group/pojia", "group/locmodel"]);
+      var coachModels = coachModelsTuple[0];
+      var setCoachModels = coachModelsTuple[1];
+
+      var coachProjTuple = useState("");
+      var coachProjectId = coachProjTuple[0];
+      var setCoachProjectId = coachProjTuple[1];
+
+      var coachDraftTuple = useState("");
+      var coachDraft = coachDraftTuple[0];
+      var setCoachDraft = coachDraftTuple[1];
+
+      var coachQuestionsTuple = useState([]);
+      var coachQuestions = coachQuestionsTuple[0];
+      var setCoachQuestions = coachQuestionsTuple[1];
+
+      var coachAnswersTuple = useState({});
+      var coachAnswers = coachAnswersTuple[0];
+      var setCoachAnswers = coachAnswersTuple[1];
+
+      var coachOutputTuple = useState("");
+      var coachOutput = coachOutputTuple[0];
+      var setCoachOutput = coachOutputTuple[1];
+
+      var coachChecklistTuple = useState([]);
+      var coachChecklist = coachChecklistTuple[0];
+      var setCoachChecklist = coachChecklistTuple[1];
+
+      var coachMetaTuple = useState("生成后可一键复制，直接粘到 DSH 对话框发送");
+      var coachMeta = coachMetaTuple[0];
+      var setCoachMeta = coachMetaTuple[1];
+
+      var coachTipTuple = useState("");
+      var coachTip = coachTipTuple[0];
+      var setCoachTip = coachTipTuple[1];
+
+      var coachBusyTuple = useState(false);
+      var coachBusy = coachBusyTuple[0];
+      var setCoachBusy = coachBusyTuple[1];
+
       var flashTip = useCallback(function (msg) {
         setTip(msg);
         setTimeout(function () {
@@ -259,10 +310,29 @@ window.__ModuleLoader__.load({
         }
       }, []);
 
+      var loadCoachMeta = useCallback(async function () {
+        try {
+          var res = await fetch(API_BASE + "/api/prompt-coach");
+          if (!res.ok) return;
+          var data = await res.json();
+          if (data.model) setCoachModel(data.model);
+          var list = Array.isArray(data.availableModels) ? data.availableModels : [];
+          if (list.length > 0 || data.model) {
+            setCoachModels(Array.from(new Set(list.concat(data.model ? [data.model] : []))));
+          }
+          if (Array.isArray(data.projects)) {
+            setProjects(data.projects);
+          }
+        } catch (err) {
+          setCoachTip("读取提示词助手配置失败");
+        }
+      }, []);
+
       useEffect(function () {
         loadAll();
         loadMemory("");
-      }, [loadAll, loadMemory]);
+        loadCoachMeta();
+      }, [loadAll, loadMemory, loadCoachMeta]);
 
       var setAutonomy = async function (level) {
         await fetch(API_BASE + "/api/autonomy", {
@@ -367,6 +437,88 @@ window.__ModuleLoader__.load({
           flashMemTip(data.truncated ? "全局记忆已脱敏并截断保存" : "全局记忆已保存");
         } else {
           flashMemTip("全局记忆保存失败");
+        }
+      };
+
+      var flashCoachTip = function (msg) {
+        setCoachTip(msg);
+        setTimeout(function () {
+          setCoachTip(function (cur) { return cur === msg ? "" : cur; });
+        }, 3000);
+      };
+
+      var saveCoachModel = async function (nextModel) {
+        setCoachModel(nextModel);
+        var res = await fetch(API_BASE + "/api/prompt-coach/model", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: nextModel }),
+        });
+        if (res.ok) {
+          flashCoachTip("已切换并记住辅助大脑：" + nextModel);
+        }
+      };
+
+      var runCoach = async function (mode, useAnswers) {
+        var trimmed = String(coachDraft || "").trim();
+        if (!trimmed) {
+          flashCoachTip("请先写一句你的想法或需求");
+          return;
+        }
+        var picked = useAnswers
+          ? coachQuestions
+              .filter(function (q) { return Boolean(coachAnswers[q.id]); })
+              .map(function (q) { return { question: q.question, answer: coachAnswers[q.id] }; })
+          : [];
+        setCoachBusy(true);
+        flashCoachTip(mode === "clarify" ? "正在帮你出选择题…" : "正在整理专业提示词…");
+        try {
+          var res = await fetch(API_BASE + "/api/prompt-coach", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              draft: trimmed,
+              mode: mode,
+              model: coachModel,
+              projectId: coachProjectId,
+              answers: picked,
+            }),
+          });
+          if (!res.ok) {
+            flashCoachTip("生成失败，请重试");
+            return;
+          }
+          var data = await res.json();
+          setCoachOutput(data.refinedPrompt || "");
+          setCoachChecklist(Array.isArray(data.checklist) ? data.checklist : []);
+          setCoachMeta(
+            (data.fallbackOffline ? "离线模板兜底" : "已由 " + data.model + " 生成") +
+            (data.usedMemory ? " · 已附带记忆本" : "")
+          );
+          if (mode === "clarify") {
+            setCoachQuestions(Array.isArray(data.questions) ? data.questions : []);
+            setCoachAnswers({});
+          }
+          flashCoachTip(data.fallbackOffline ? "网关暂不可用，已用本地模板兜底" : "已生成完毕，可一键复制");
+        } finally {
+          setCoachBusy(false);
+        }
+      };
+
+      var copyCoachOutput = async function () {
+        if (!coachOutput) {
+          flashCoachTip("还没有可复制的内容");
+          return;
+        }
+        try {
+          if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            await navigator.clipboard.writeText(coachOutput);
+            flashCoachTip("已复制到剪贴板");
+          } else {
+            flashCoachTip("请选中文本框按 Ctrl+C 复制");
+          }
+        } catch (err) {
+          flashCoachTip("请选中文本框按 Ctrl+C 复制");
         }
       };
 
@@ -580,6 +732,7 @@ window.__ModuleLoader__.load({
                 { id: "skills", label: "技能手册与血缘" },
                 { id: "reports", label: "每日进化战报" },
                 { id: "memory", label: "记忆本（USER / 项目）" },
+                { id: "coach", label: "提示词 / 需求助手" },
               ].map(function (t) {
                 return h(
                   "button",
@@ -592,6 +745,7 @@ window.__ModuleLoader__.load({
                     onClick: function () {
                       setActiveTab(t.id);
                       if (t.id === "memory") loadMemory(activeProjectId);
+                      if (t.id === "coach") loadCoachMeta();
                     },
                   },
                   t.label
@@ -766,6 +920,147 @@ window.__ModuleLoader__.load({
                       h("span", { className: "dsh-evo-tip" }, memTip),
                       h("button", { type: "button", className: "dsh-evo-btn primary", onClick: saveProjectMemory }, "保存项目记忆")
                     )
+                  )
+                )
+              : null,
+            activeTab === "coach"
+              ? h(
+                  "div",
+                  { className: "dsh-evo-coach-stack", role: "tabpanel" },
+                  h(
+                    "div",
+                    { className: "dsh-evo-coach-bar" },
+                    h(
+                      "div",
+                      { style: { flex: 1, minWidth: "220px" } },
+                      h("div", { className: "dsh-evo-role-desc", style: { marginBottom: "4px" } }, "选择辅助大脑（Magpie 路由组，切换即记住）"),
+                      h(
+                        "select",
+                        {
+                          className: "dsh-evo-select",
+                          value: coachModel,
+                          "aria-label": "提示词助手路由组",
+                          onChange: function (e) { saveCoachModel(e.target.value); },
+                        },
+                        Array.from(new Set(coachModels.concat(coachModel ? [coachModel] : []))).map(function (m) {
+                          return h("option", { key: m, value: m }, GROUP_LABELS[m] || m);
+                        })
+                      )
+                    ),
+                    h(
+                      "div",
+                      { style: { flex: 1, minWidth: "200px" } },
+                      h("div", { className: "dsh-evo-role-desc", style: { marginBottom: "4px" } }, "附带记忆本范围（自动带上 USER.md）"),
+                      h(
+                        "select",
+                        {
+                          className: "dsh-evo-select",
+                          value: coachProjectId,
+                          "aria-label": "附带项目记忆本",
+                          onChange: function (e) { setCoachProjectId(e.target.value); },
+                        },
+                        [h("option", { key: "__none__", value: "" }, "仅附带全局 USER.md")].concat(
+                          projects.map(function (p) {
+                            return h("option", { key: p.projectId, value: p.projectId }, p.projectId + "（附带项目 MEMORY.md）");
+                          })
+                        )
+                      )
+                    )
+                  ),
+                  h(
+                    "div",
+                    null,
+                    h("div", { className: "dsh-evo-role-desc", style: { marginBottom: "6px" } }, "把你的模糊想法用大白话写下来（会自动脱敏）"),
+                    h("textarea", {
+                      className: "dsh-evo-textarea",
+                      style: { minHeight: "110px" },
+                      value: coachDraft,
+                      placeholder: "例如：帮我做个能自动整理文件夹里发票和 PDF 的小工具，但我不确定怎么做最省事。",
+                      onChange: function (e) { setCoachDraft(e.target.value); },
+                    })
+                  ),
+                  h(
+                    "div",
+                    { className: "dsh-evo-coach-bar" },
+                    h("button", { type: "button", className: "dsh-evo-btn", disabled: coachBusy, onClick: function () { runCoach("clarify", false); } }, "① 先问我几个选择题"),
+                    h("button", { type: "button", className: "dsh-evo-btn primary", disabled: coachBusy, onClick: function () { runCoach("rewrite", false); } }, "② 直接生成专业提示词"),
+                    h("span", { className: "dsh-evo-tip", role: "status" }, coachTip)
+                  ),
+                  coachQuestions.length > 0
+                    ? h(
+                        "div",
+                        { className: "dsh-evo-coach-stack" },
+                        coachQuestions.map(function (q) {
+                          return h(
+                            "div",
+                            { key: q.id, className: "dsh-evo-coach-q" },
+                            h("div", { className: "dsh-evo-role-name" }, q.question),
+                            h(
+                              "div",
+                              { className: "dsh-evo-coach-opts" },
+                              (q.options || []).map(function (opt) {
+                                var selected = coachAnswers[q.id] === opt;
+                                return h(
+                                  "button",
+                                  {
+                                    key: opt,
+                                    type: "button",
+                                    className: "dsh-evo-opt-btn" + (selected ? " selected" : ""),
+                                    onClick: function () {
+                                      setCoachAnswers(function (prev) {
+                                        var next = Object.assign({}, prev);
+                                        next[q.id] = opt;
+                                        return next;
+                                      });
+                                    },
+                                  },
+                                  opt
+                                );
+                              })
+                            )
+                          );
+                        }),
+                        h(
+                          "div",
+                          null,
+                          h(
+                            "button",
+                            { type: "button", className: "dsh-evo-btn primary", disabled: coachBusy, onClick: function () { runCoach("rewrite", true); } },
+                            "按我的选择合成最终提示词"
+                          )
+                        )
+                      )
+                    : null,
+                  h(
+                    "div",
+                    { className: "dsh-evo-mem-card" },
+                    h(
+                      "div",
+                      { className: "dsh-evo-mem-bar" },
+                      h(
+                        "div",
+                        null,
+                        h("div", { className: "dsh-evo-role-name" }, "整理后的专业提示词"),
+                        h("div", { className: "dsh-evo-role-desc" }, coachMeta)
+                      ),
+                      h("button", { type: "button", className: "dsh-evo-btn", onClick: copyCoachOutput }, "一键复制提示词")
+                    ),
+                    h("textarea", {
+                      className: "dsh-evo-textarea",
+                      style: { minHeight: "180px" },
+                      readOnly: true,
+                      value: coachOutput,
+                      placeholder: "这里会出现帮你整理好的提示词…",
+                    }),
+                    coachChecklist.length > 0
+                      ? h(
+                          "ul",
+                          { className: "dsh-evo-checklist" },
+                          coachChecklist.map(function (item, idx) {
+                            return h("li", { key: String(idx) }, item);
+                          })
+                        )
+                      : null
                   )
                 )
               : null

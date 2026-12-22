@@ -3,6 +3,7 @@
  */
 import { EvolutionDashboardServer } from '../dashboard/server.js';
 import { EvoNotebookStore } from '../memory/notebook.js';
+import { PromptCoach } from '../prompt-coach/coach.js';
 import { MagpieTierBridge } from '../routing/magpie-bridge.js';
 import { resolveEvoRoot, } from '../types.js';
 export const name = 'evo-dashboard';
@@ -27,6 +28,11 @@ export function apply(ctx, config = {}) {
     const existingNotebook = (typeof ctx.get === 'function' ? ctx.get('evoNotebook') : ctx.evoNotebook);
     const notebook = existingNotebook ?? new EvoNotebookStore(evoRoot, kernel?.redactor);
     const magpieBridge = new MagpieTierBridge(config.magpie, { evoRoot });
+    const promptCoach = new PromptCoach(evoRoot, {
+        magpieBridge,
+        notebook,
+        redactor: kernel?.redactor,
+    });
     const dashboard = new EvolutionDashboardServer(evoRoot, {
         kernelLock,
         skillManager: skillLoop,
@@ -36,6 +42,7 @@ export function apply(ctx, config = {}) {
         dreamer,
         magpieBridge,
         notebook,
+        promptCoach,
     });
     if (config.autoStart) {
         dashboard.start(config.port ?? 4318).catch((err) => {

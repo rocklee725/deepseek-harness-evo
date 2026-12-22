@@ -418,6 +418,32 @@ export interface LiveActivityStats {
     autoDistilledSkills: number;
     lastActiveAt?: string;
 }
+export interface PromptCoachQuestion {
+    id: string;
+    question: string;
+    options: string[];
+}
+export interface PromptCoachRequest {
+    draft: string;
+    mode: 'clarify' | 'rewrite';
+    model?: string;
+    projectId?: string;
+    answers?: Array<{
+        question: string;
+        answer: string;
+    }>;
+}
+export interface PromptCoachResult {
+    mode: 'clarify' | 'rewrite';
+    model: string;
+    questions: PromptCoachQuestion[];
+    refinedPrompt: string;
+    checklist: string[];
+    usedMemory: boolean;
+    redactedFields: number;
+    fallbackOffline: boolean;
+    totalTokens?: number;
+}
 export interface DashboardOverview {
     generatedAt: string;
     autonomyLevel: AutonomyLevel;

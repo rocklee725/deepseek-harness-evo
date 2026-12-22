@@ -9,6 +9,7 @@ import type { FlashBooster } from '../flash-booster/booster.js';
 import type { EvolutionGatekeeper } from '../gatekeeper/gatekeeper.js';
 import type { ImmutableKernelLock } from '../kernel/lock.js';
 import { EvoNotebookStore } from '../memory/notebook.js';
+import { PromptCoach } from '../prompt-coach/coach.js';
 import { MagpieTierBridge } from '../routing/magpie-bridge.js';
 import type { SkillLoopManager } from '../skill-loop/manager.js';
 import type { VaccineEngine } from '../vaccine/engine.js';
@@ -23,6 +24,7 @@ export declare class EvolutionDashboardServer {
     private readonly dreamer?;
     private readonly magpieBridge;
     private readonly notebook;
+    private readonly promptCoach;
     private server?;
     private retryTimer?;
     private stopped;
@@ -35,6 +37,7 @@ export declare class EvolutionDashboardServer {
         dreamer?: EvoDreamer;
         magpieBridge?: MagpieTierBridge;
         notebook?: EvoNotebookStore;
+        promptCoach?: PromptCoach;
     });
     buildOverview(): DashboardOverview;
     private sendJson;

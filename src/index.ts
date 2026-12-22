@@ -22,6 +22,7 @@ export {
   DEFAULT_MAGPIE_ROUTING,
   MagpieTierBridge,
 } from './routing/magpie-bridge.js';
+export { PromptCoach } from './prompt-coach/coach.js';
 export { EvolutionDashboardServer } from './dashboard/server.js';
 
 export * as kernelPlugin from './plugins/kernel.js';
@@ -54,6 +55,7 @@ import { EvolutionGatekeeper } from './gatekeeper/gatekeeper.js';
 import { EvoDreamer } from './dreamer/dreamer.js';
 import { MetaOptimizer } from './meta/optimizer.js';
 import { MagpieTierBridge } from './routing/magpie-bridge.js';
+import { PromptCoach } from './prompt-coach/coach.js';
 import { EvolutionDashboardServer } from './dashboard/server.js';
 import {
   resolveEvoRoot,
@@ -95,6 +97,7 @@ export interface EvoRuntime {
   dreamer: EvoDreamer;
   metaOptimizer: MetaOptimizer;
   magpieBridge: MagpieTierBridge;
+  promptCoach: PromptCoach;
   dashboard: EvolutionDashboardServer;
   close(): void;
 }
@@ -146,6 +149,11 @@ export function createEvoRuntime(
     gatekeeper,
   });
   const magpieBridge = new MagpieTierBridge(magpieConfig, { evoRoot: root });
+  const promptCoach = new PromptCoach(root, {
+    magpieBridge,
+    notebook,
+    redactor,
+  });
   const dashboard = new EvolutionDashboardServer(root, {
     kernelLock,
     skillManager: skills,
@@ -155,6 +163,7 @@ export function createEvoRuntime(
     dreamer,
     magpieBridge,
     notebook,
+    promptCoach,
   });
 
   return {
@@ -176,6 +185,7 @@ export function createEvoRuntime(
     dreamer,
     metaOptimizer,
     magpieBridge,
+    promptCoach,
     dashboard,
     close() {
       trajectory.close();

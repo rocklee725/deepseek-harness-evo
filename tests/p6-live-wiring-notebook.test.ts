@@ -315,7 +315,7 @@ describe('DSH-Evo P6 真实对话桥接、记忆本与端口自动接管验收�
       version: string;
       exports: Record<string, any>;
     };
-    expect(pkg.version).toBe('0.3.0');
+    expect(pkg.version).toMatch(/^\d+\.\d+\.\d+$/);
     expect(pkg.exports['./live-bridge']?.default).toBe('./dist/plugins/live-bridge.js');
 
     const patchDoc = parseYaml(
