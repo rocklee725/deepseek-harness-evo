@@ -11,6 +11,7 @@ import { SecretRedactor } from '../kernel/redact.js';
 import type { EvoNotebookStore } from '../memory/notebook.js';
 import type { MagpieTierBridge } from '../routing/magpie-bridge.js';
 import { type Disposer, type ExecutionPlanDocument, type ExecutionPlanStepStatus, type PromptCoachConfig, type PromptCoachRequest, type PromptCoachResult } from '../types.js';
+export declare function detectModelRefusal(text: string): boolean;
 export declare class PromptCoach {
     private readonly rootKey;
     private readonly configPath;
@@ -37,6 +38,7 @@ export declare class PromptCoach {
     updateConfig(patch: {
         enabled?: boolean;
         model?: string;
+        fallbackModel?: string;
     }): PromptCoachConfig;
     setEnabled(enabled: boolean): PromptCoachConfig;
     setSelectedModel(model: string): string;

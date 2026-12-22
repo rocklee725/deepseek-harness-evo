@@ -256,6 +256,8 @@ function buildHelperBrainToolDef(
         additionalProperties: false,
         properties: {
           enabled: { type: 'boolean' },
+          refused: { type: 'boolean' },
+          notice: { type: 'string' },
           model: { type: 'string' },
           mode: { type: 'string' },
           refinedPrompt: { type: 'string' },
@@ -279,6 +281,8 @@ function buildHelperBrainToolDef(
         },
         required: [
           'enabled',
+          'refused',
+          'notice',
           'model',
           'mode',
           'refinedPrompt',
@@ -291,6 +295,9 @@ function buildHelperBrainToolDef(
       },
       render(_args: unknown, value: Record<string, unknown>) {
         const lines: string[] = [];
+        if (typeof value.notice === 'string' && value.notice.trim()) {
+          lines.push(value.notice.trim());
+        }
         if (value.enabled === false) {
           lines.push(String(value.refinedPrompt ?? '随身辅助大脑当前已关闭。'));
           return [{ type: 'text', text: lines.join('\n') }];
@@ -325,6 +332,10 @@ function buildHelperBrainToolDef(
           lines.push('');
           lines.push(`核对点：${checklist.join('；')}`);
         }
+        if (value.refused === true) {
+          lines.push('');
+          lines.push('【重要】请向用户如实转告上述拒答提醒，不要假装辅助大脑已成功完成整理。');
+        }
         return [{ type: 'text', text: lines.join('\n') }];
       },
     },
@@ -348,6 +359,8 @@ function buildHelperBrainToolDef(
       });
       return {
         enabled: res.enabled,
+        refused: Boolean(res.refused),
+        notice: res.notice ?? '',
         model: res.model,
         mode: res.mode,
         refinedPrompt: res.refinedPrompt,

@@ -12,6 +12,17 @@ import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { SecretRedactor } from '../kernel/redact.js';
 import { estimateTokens, } from '../types.js';
+const ZH_REFUSAL_RE = /(无法协助|不能协助|无法提供|不能提供|无法帮您|不能帮您|我无法帮你|我不能帮你|抱歉.{0,12}(无法|不能)|违反.{0,10}(政策|规定|安全|法律)|出于安全考虑|拒绝(回答|协助|提供))/;
+const EN_REFUSAL_RE = /\b(i\s+(cannot|can't|am\s+unable\s+to|will\s+not|won't)\s+(assist|help|comply|fulfill|provide|generate)|as\s+an\s+ai.{0,30}(cannot|can't)|against\s+my\s+(policy|guidelines|safety)|i\s+must\s+refuse)\b/i;
+export function detectModelRefusal(text) {
+    const trimmed = String(text ?? '').trim();
+    if (!trimmed)
+        return false;
+    // 避免长篇结构化提示词/清单正文里恰好提到“拒绝回答”等词导致误报
+    const isLongStructured = trimmed.length > 600 && trimmed.includes('## ');
+    const sample = isLongStructured ? trimmed.slice(0, 180) : trimmed;
+    return ZH_REFUSAL_RE.test(sample) || EN_REFUSAL_RE.test(sample);
+}
 const coachSubscribers = new Map();
 function notifyCoachSubscribers(rootKey, cfg) {
     const subs = coachSubscribers.get(rootKey);
@@ -330,6 +341,7 @@ export class PromptCoach {
                 return {
                     enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
                     model: typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : fallbackModel,
+                    fallbackModel: typeof parsed.fallbackModel === 'string' ? parsed.fallbackModel.trim() : '',
                     updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
                 };
             }
@@ -340,6 +352,7 @@ export class PromptCoach {
         return {
             enabled: true,
             model: fallbackModel,
+            fallbackModel: '',
             updatedAt: new Date().toISOString(),
         };
     }
@@ -359,9 +372,13 @@ export class PromptCoach {
         if (!nextModel) {
             throw new Error('模型路由组不能为空');
         }
+        const nextFallback = patch.fallbackModel !== undefined
+            ? patch.fallbackModel.trim()
+            : (current.fallbackModel ?? '');
         const next = {
             enabled: typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled,
             model: nextModel,
+            fallbackModel: nextFallback,
             updatedAt: new Date().toISOString(),
         };
         this.config = next;
@@ -460,147 +477,207 @@ export class PromptCoach {
                         '{"refinedPrompt":"包含 目标 / 背景与约定 / 具体要求 / 验收标准 的完整提示词","checklist":["核对点1","核对点2"]}',
                     ].join('\n');
         const maxTokens = mode === 'plan' ? 900 : mode === 'review' ? 650 : 700;
-        try {
-            const reply = await this.magpieBridge.chatCompletion({
-                model: targetModel,
-                systemPrompt,
-                userPrompt,
-                maxTokens,
-            });
-            const content = reply.content.trim();
-            if (!content) {
-                throw new Error('empty reply');
-            }
-            const parsed = parseJsonObject(content);
-            if (parsed) {
-                if (mode === 'plan') {
-                    const parsedSteps = normalizePlanSteps(parsed.steps);
-                    const now = new Date().toISOString();
-                    const plan = parsedSteps.length > 0
-                        ? this.saveActivePlan({
-                            planId: `plan-${crypto.randomUUID().slice(0, 8)}`,
-                            goal: typeof parsed.goal === 'string' && parsed.goal.trim()
-                                ? parsed.goal.trim()
-                                : draftRedacted.value.slice(0, 120),
-                            model: targetModel,
-                            steps: parsedSteps,
-                            ...(typeof parsed.verifyCommand === 'string' && parsed.verifyCommand.trim()
-                                ? { verifyCommand: parsed.verifyCommand.trim() }
-                                : {}),
-                            replanTriggers: normalizeChecklist(parsed.replanTriggers).length
-                                ? normalizeChecklist(parsed.replanTriggers)
-                                : ['连续 2 次同类报错', '发现缺少前置条件或假设不成立'],
-                            createdAt: now,
-                            updatedAt: now,
-                        })
-                        : this.saveActivePlan(buildOfflinePlan(draftRedacted.value, targetModel));
-                    const refinedPrompt = typeof parsed.refinedPrompt === 'string' && parsed.refinedPrompt.trim()
-                        ? parsed.refinedPrompt.trim()
-                        : formatPlanAsPrompt(plan);
+        const fallbackModel = (currentCfg.fallbackModel ?? '').trim();
+        const canFallback = Boolean(fallbackModel) && fallbackModel !== targetModel;
+        const tryModel = async (modelId) => {
+            try {
+                const reply = await this.magpieBridge.chatCompletion({
+                    model: modelId,
+                    systemPrompt,
+                    userPrompt,
+                    maxTokens,
+                });
+                const content = reply.content.trim();
+                if (!content) {
+                    return { kind: 'error', model: modelId };
+                }
+                const parsed = parseJsonObject(content);
+                if (parsed) {
+                    if (mode === 'plan') {
+                        const parsedSteps = normalizePlanSteps(parsed.steps);
+                        const rawRefined = typeof parsed.refinedPrompt === 'string' ? parsed.refinedPrompt.trim() : '';
+                        if (parsedSteps.length === 0 && rawRefined && detectModelRefusal(rawRefined)) {
+                            return {
+                                kind: 'refused',
+                                model: modelId,
+                                snippet: rawRefined.slice(0, 200),
+                                totalTokens: reply.totalTokens,
+                            };
+                        }
+                        const now = new Date().toISOString();
+                        const plan = parsedSteps.length > 0
+                            ? this.saveActivePlan({
+                                planId: `plan-${crypto.randomUUID().slice(0, 8)}`,
+                                goal: typeof parsed.goal === 'string' && parsed.goal.trim()
+                                    ? parsed.goal.trim()
+                                    : draftRedacted.value.slice(0, 120),
+                                model: modelId,
+                                steps: parsedSteps,
+                                ...(typeof parsed.verifyCommand === 'string' && parsed.verifyCommand.trim()
+                                    ? { verifyCommand: parsed.verifyCommand.trim() }
+                                    : {}),
+                                replanTriggers: normalizeChecklist(parsed.replanTriggers).length
+                                    ? normalizeChecklist(parsed.replanTriggers)
+                                    : ['连续 2 次同类报错', '发现缺少前置条件或假设不成立'],
+                                createdAt: now,
+                                updatedAt: now,
+                            })
+                            : this.saveActivePlan(buildOfflinePlan(draftRedacted.value, modelId));
+                        const refinedPrompt = rawRefined || formatPlanAsPrompt(plan);
+                        const checklist = normalizeChecklist(parsed.checklist);
+                        return {
+                            kind: 'ok',
+                            result: {
+                                mode,
+                                model: modelId,
+                                enabled: true,
+                                refused: false,
+                                questions: [],
+                                refinedPrompt,
+                                checklist: checklist.length ? checklist : ['按步骤执行并逐项打钩', '完成后执行最终验收'],
+                                plan,
+                                usedMemory,
+                                redactedFields,
+                                fallbackOffline: parsedSteps.length === 0,
+                                ...(typeof reply.totalTokens === 'number' ? { totalTokens: reply.totalTokens } : {}),
+                            },
+                        };
+                    }
+                    if (mode === 'review') {
+                        const revisedSteps = normalizePlanSteps(parsed.steps);
+                        const rawRefined = typeof parsed.refinedPrompt === 'string' ? parsed.refinedPrompt.trim() : '';
+                        if (revisedSteps.length === 0 && rawRefined && detectModelRefusal(rawRefined)) {
+                            return {
+                                kind: 'refused',
+                                model: modelId,
+                                snippet: rawRefined.slice(0, 200),
+                                totalTokens: reply.totalTokens,
+                            };
+                        }
+                        let updatedPlan = existingPlan;
+                        if (revisedSteps.length > 0) {
+                            const now = new Date().toISOString();
+                            updatedPlan = this.saveActivePlan({
+                                planId: existingPlan?.planId ?? `plan-${crypto.randomUUID().slice(0, 8)}`,
+                                goal: existingPlan?.goal ?? draftRedacted.value.slice(0, 120),
+                                model: modelId,
+                                steps: revisedSteps,
+                                ...(existingPlan?.verifyCommand ? { verifyCommand: existingPlan.verifyCommand } : {}),
+                                replanTriggers: existingPlan?.replanTriggers ?? ['连续 2 次同类报错'],
+                                createdAt: existingPlan?.createdAt ?? now,
+                                updatedAt: now,
+                            });
+                        }
+                        const refinedPrompt = rawRefined || '请先定位首条报错锚点，缩小改动范围并重新执行验证。';
+                        const checklist = normalizeChecklist(parsed.checklist);
+                        return {
+                            kind: 'ok',
+                            result: {
+                                mode,
+                                model: modelId,
+                                enabled: true,
+                                refused: false,
+                                questions: [],
+                                refinedPrompt,
+                                checklist: checklist.length ? checklist : ['验证报错是否已消除', '确认未破坏现有步骤'],
+                                ...(updatedPlan ? { plan: updatedPlan } : {}),
+                                usedMemory,
+                                redactedFields,
+                                fallbackOffline: false,
+                                ...(typeof reply.totalTokens === 'number' ? { totalTokens: reply.totalTokens } : {}),
+                            },
+                        };
+                    }
+                    const questions = mode === 'clarify' ? normalizeQuestions(parsed.questions) : [];
+                    const rawRefined = typeof parsed.refinedPrompt === 'string' ? parsed.refinedPrompt.trim() : '';
+                    if (questions.length === 0 && rawRefined && detectModelRefusal(rawRefined)) {
+                        return {
+                            kind: 'refused',
+                            model: modelId,
+                            snippet: rawRefined.slice(0, 200),
+                            totalTokens: reply.totalTokens,
+                        };
+                    }
+                    const refinedPrompt = rawRefined || buildOfflinePrompt(draftRedacted.value, safeAnswers, memoryText);
                     const checklist = normalizeChecklist(parsed.checklist);
+                    if (mode === 'clarify' && questions.length === 0) {
+                        return {
+                            kind: 'ok',
+                            result: {
+                                mode,
+                                model: modelId,
+                                enabled: true,
+                                refused: false,
+                                questions: buildOfflineQuestions(draftRedacted.value),
+                                refinedPrompt,
+                                checklist: checklist.length ? checklist : ['确认结果形式', '确认改动范围与验收方式'],
+                                usedMemory,
+                                redactedFields,
+                                fallbackOffline: true,
+                                ...(typeof reply.totalTokens === 'number' ? { totalTokens: reply.totalTokens } : {}),
+                            },
+                        };
+                    }
                     return {
-                        mode,
-                        model: targetModel,
-                        enabled: true,
-                        questions: [],
-                        refinedPrompt,
-                        checklist: checklist.length ? checklist : ['按步骤执行并逐项打钩', '完成后执行最终验收'],
-                        plan,
-                        usedMemory,
-                        redactedFields,
-                        fallbackOffline: parsedSteps.length === 0,
-                        ...(typeof reply.totalTokens === 'number' ? { totalTokens: reply.totalTokens } : {}),
+                        kind: 'ok',
+                        result: {
+                            mode,
+                            model: modelId,
+                            enabled: true,
+                            refused: false,
+                            questions,
+                            refinedPrompt,
+                            checklist: checklist.length ? checklist : ['目标清晰', '包含验收标准', '已附带个人/项目约定'],
+                            usedMemory,
+                            redactedFields,
+                            fallbackOffline: false,
+                            ...(typeof reply.totalTokens === 'number' ? { totalTokens: reply.totalTokens } : {}),
+                        },
                     };
                 }
-                if (mode === 'review') {
-                    const revisedSteps = normalizePlanSteps(parsed.steps);
-                    let updatedPlan = existingPlan;
-                    if (revisedSteps.length > 0) {
-                        const now = new Date().toISOString();
-                        updatedPlan = this.saveActivePlan({
-                            planId: existingPlan?.planId ?? `plan-${crypto.randomUUID().slice(0, 8)}`,
-                            goal: existingPlan?.goal ?? draftRedacted.value.slice(0, 120),
-                            model: targetModel,
-                            steps: revisedSteps,
-                            ...(existingPlan?.verifyCommand ? { verifyCommand: existingPlan.verifyCommand } : {}),
-                            replanTriggers: existingPlan?.replanTriggers ?? ['连续 2 次同类报错'],
-                            createdAt: existingPlan?.createdAt ?? now,
-                            updatedAt: now,
-                        });
-                    }
-                    const refinedPrompt = typeof parsed.refinedPrompt === 'string' && parsed.refinedPrompt.trim()
-                        ? parsed.refinedPrompt.trim()
-                        : '请先定位首条报错锚点，缩小改动范围并重新执行验证。';
-                    const checklist = normalizeChecklist(parsed.checklist);
+                // 模型直接返回纯文本：先检测是否为拒答
+                if (detectModelRefusal(content)) {
                     return {
+                        kind: 'refused',
+                        model: modelId,
+                        snippet: content.slice(0, 200),
+                        totalTokens: reply.totalTokens,
+                    };
+                }
+                const fallbackPlan = mode === 'plan'
+                    ? this.saveActivePlan(buildOfflinePlan(draftRedacted.value, modelId))
+                    : existingPlan;
+                return {
+                    kind: 'ok',
+                    result: {
                         mode,
-                        model: targetModel,
+                        model: modelId,
                         enabled: true,
-                        questions: [],
-                        refinedPrompt,
-                        checklist: checklist.length ? checklist : ['验证报错是否已消除', '确认未破坏现有步骤'],
-                        ...(updatedPlan ? { plan: updatedPlan } : {}),
+                        refused: false,
+                        questions: mode === 'clarify' ? buildOfflineQuestions(draftRedacted.value) : [],
+                        refinedPrompt: content,
+                        checklist: ['已由模型直接合成回复'],
+                        ...(fallbackPlan ? { plan: fallbackPlan } : {}),
                         usedMemory,
                         redactedFields,
                         fallbackOffline: false,
                         ...(typeof reply.totalTokens === 'number' ? { totalTokens: reply.totalTokens } : {}),
-                    };
-                }
-                const questions = mode === 'clarify' ? normalizeQuestions(parsed.questions) : [];
-                const refinedPrompt = typeof parsed.refinedPrompt === 'string' && parsed.refinedPrompt.trim()
-                    ? parsed.refinedPrompt.trim()
-                    : buildOfflinePrompt(draftRedacted.value, safeAnswers, memoryText);
-                const checklist = normalizeChecklist(parsed.checklist);
-                if (mode === 'clarify' && questions.length === 0) {
-                    return {
-                        mode,
-                        model: targetModel,
-                        enabled: true,
-                        questions: buildOfflineQuestions(draftRedacted.value),
-                        refinedPrompt,
-                        checklist: checklist.length ? checklist : ['确认结果形式', '确认改动范围与验收方式'],
-                        usedMemory,
-                        redactedFields,
-                        fallbackOffline: true,
-                        ...(typeof reply.totalTokens === 'number' ? { totalTokens: reply.totalTokens } : {}),
-                    };
-                }
-                return {
-                    mode,
-                    model: targetModel,
-                    enabled: true,
-                    questions,
-                    refinedPrompt,
-                    checklist: checklist.length ? checklist : ['目标清晰', '包含验收标准', '已附带个人/项目约定'],
-                    usedMemory,
-                    redactedFields,
-                    fallbackOffline: false,
-                    ...(typeof reply.totalTokens === 'number' ? { totalTokens: reply.totalTokens } : {}),
+                    },
                 };
             }
-            // 模型直接返回纯文本时优雅使用原文
-            const fallbackPlan = mode === 'plan' ? this.saveActivePlan(buildOfflinePlan(draftRedacted.value, targetModel)) : existingPlan;
-            return {
-                mode,
-                model: targetModel,
-                enabled: true,
-                questions: mode === 'clarify' ? buildOfflineQuestions(draftRedacted.value) : [],
-                refinedPrompt: content,
-                checklist: ['已由模型直接合成回复'],
-                ...(fallbackPlan ? { plan: fallbackPlan } : {}),
-                usedMemory,
-                redactedFields,
-                fallbackOffline: false,
-                ...(typeof reply.totalTokens === 'number' ? { totalTokens: reply.totalTokens } : {}),
-            };
-        }
-        catch {
+            catch {
+                return { kind: 'error', model: modelId };
+            }
+        };
+        const buildOfflineResult = (notice, refused = false, refusedModel) => {
             if (mode === 'plan') {
                 const plan = this.saveActivePlan(buildOfflinePlan(draftRedacted.value, targetModel));
                 return {
                     mode,
                     model: targetModel,
                     enabled: true,
+                    ...(refused ? { refused: true, refusedModel } : { refused: false }),
+                    ...(notice ? { notice } : {}),
                     questions: [],
                     refinedPrompt: formatPlanAsPrompt(plan),
                     checklist: ['当前网关不可用，已生成本地通用施工清单兜底'],
@@ -616,6 +693,8 @@ export class PromptCoach {
                     mode,
                     model: targetModel,
                     enabled: true,
+                    ...(refused ? { refused: true, refusedModel } : { refused: false }),
+                    ...(notice ? { notice } : {}),
                     questions: [],
                     refinedPrompt: `${errHint}网关暂不可用。建议先检查首条报错所在文件与参数，回退到最小可运行改动后重跑验证。`,
                     checklist: ['当前网关不可用，已提供本地纠偏建议'],
@@ -629,6 +708,8 @@ export class PromptCoach {
                 mode,
                 model: targetModel,
                 enabled: true,
+                ...(refused ? { refused: true, refusedModel } : { refused: false }),
+                ...(notice ? { notice } : {}),
                 questions: mode === 'clarify' ? buildOfflineQuestions(draftRedacted.value) : [],
                 refinedPrompt: buildOfflinePrompt(draftRedacted.value, safeAnswers, memoryText),
                 checklist: ['当前网关不可用，已使用本地模板兜底', '补充答案后可再次合成'],
@@ -636,7 +717,82 @@ export class PromptCoach {
                 redactedFields,
                 fallbackOffline: true,
             };
+        };
+        const primary = await tryModel(targetModel);
+        if (primary.kind === 'ok') {
+            return primary.result;
         }
+        const primaryRefused = primary.kind === 'refused';
+        if (canFallback) {
+            const backup = await tryModel(fallbackModel);
+            if (backup.kind === 'ok') {
+                const reason = primaryRefused ? '拒绝了本次整理' : '调用失败';
+                return {
+                    ...backup.result,
+                    switchedFromModel: targetModel,
+                    notice: `⚠️ 主选辅助大脑（${targetModel}）${reason}，已自动切换备用组（${fallbackModel}）完成。`,
+                };
+            }
+            if (primaryRefused && backup.kind === 'refused') {
+                const notice = `⚠️ 辅助大脑（${targetModel}）与备用组（${fallbackModel}）均拒绝了本次整理，建议换用其他路由组或直接对话。`;
+                return {
+                    mode,
+                    model: fallbackModel,
+                    enabled: true,
+                    refused: true,
+                    refusedModel: `${targetModel} → ${fallbackModel}`,
+                    notice,
+                    questions: [],
+                    refinedPrompt: `${notice}\n\n原始回复：${backup.snippet}`,
+                    checklist: ['主选与备用路由组均拒答', '可换用 group/locmodel 或直接在聊天中处理'],
+                    usedMemory,
+                    redactedFields,
+                    fallbackOffline: false,
+                    ...(typeof backup.totalTokens === 'number' ? { totalTokens: backup.totalTokens } : {}),
+                };
+            }
+            if (primaryRefused && backup.kind === 'error') {
+                return buildOfflineResult(`⚠️ 主选辅助大脑（${targetModel}）拒绝了本次整理，且备用组（${fallbackModel}）暂不可用，已切换本地模板兜底。`, true, targetModel);
+            }
+            if (!primaryRefused && backup.kind === 'refused') {
+                const notice = `⚠️ 主选辅助大脑（${targetModel}）调用失败，备用组（${fallbackModel}）拒绝了本次整理。`;
+                return {
+                    mode,
+                    model: fallbackModel,
+                    enabled: true,
+                    refused: true,
+                    refusedModel: fallbackModel,
+                    notice,
+                    questions: [],
+                    refinedPrompt: `${notice}\n\n原始回复：${backup.snippet}`,
+                    checklist: ['主选失败且备用组拒答', '建议换用其他路由组'],
+                    usedMemory,
+                    redactedFields,
+                    fallbackOffline: false,
+                    ...(typeof backup.totalTokens === 'number' ? { totalTokens: backup.totalTokens } : {}),
+                };
+            }
+            return buildOfflineResult(`⚠️ 主选辅助大脑（${targetModel}）与备用组（${fallbackModel}）均暂不可用，已使用本地模板兜底。`, false);
+        }
+        if (primaryRefused) {
+            const notice = `⚠️ 辅助大脑（${targetModel}）拒绝了本次整理。可在「进化中心」换用其他路由组（如 group/locmodel / group/pojia），或配置自动切换备用组。`;
+            return {
+                mode,
+                model: targetModel,
+                enabled: true,
+                refused: true,
+                refusedModel: targetModel,
+                notice,
+                questions: [],
+                refinedPrompt: `${notice}\n\n原始回复：${primary.snippet}`,
+                checklist: ['辅助大脑触发拒答', '可在「进化中心」换组或设置自动切换备用组'],
+                usedMemory,
+                redactedFields,
+                fallbackOffline: false,
+                ...(typeof primary.totalTokens === 'number' ? { totalTokens: primary.totalTokens } : {}),
+            };
+        }
+        return buildOfflineResult();
     }
 }
 //# sourceMappingURL=coach.js.map

@@ -118,6 +118,7 @@ window.__ModuleLoader__.load({
       ".dsh-evo-opt-btn{border:1px solid var(--dsh-evo-line-strong);background:var(--dsh-evo-bg);color:var(--dsh-evo-secondary);padding:6px 12px;border-radius:999px;font-size:12.5px;cursor:pointer;}",
       ".dsh-evo-opt-btn.selected{background:rgba(59,130,246,.18);border-color:var(--dsh-evo-accent);color:var(--dsh-evo-text);font-weight:600;}",
       ".dsh-evo-checklist{margin:0;padding-left:18px;color:var(--dsh-evo-secondary);font-size:12.5px;display:grid;gap:4px;}",
+      ".dsh-evo-alert{padding:10px 14px;border-radius:9px;border:1px solid rgba(245,158,11,.45);background:rgba(245,158,11,.12);color:#fcd34d;font-size:13px;line-height:1.5;}",
       "@media (max-width:900px){.dsh-evo-metric.secondary{grid-column:span 6;}.dsh-evo-roster,.dsh-evo-mem-grid{grid-template-columns:1fr;}}",
       "@media (max-width:600px){.dsh-evo-shell{padding:16px;}.dsh-evo-metric.primary,.dsh-evo-metric.secondary{grid-column:span 12;}}",
     ].join("\n");
@@ -224,6 +225,14 @@ window.__ModuleLoader__.load({
       var coachModel = coachModelTuple[0];
       var setCoachModel = coachModelTuple[1];
 
+      var coachFallbackTuple = useState("");
+      var coachFallbackModel = coachFallbackTuple[0];
+      var setCoachFallbackModel = coachFallbackTuple[1];
+
+      var coachNoticeTuple = useState("");
+      var coachNotice = coachNoticeTuple[0];
+      var setCoachNotice = coachNoticeTuple[1];
+
       var coachModelsTuple = useState(["group/t2", "group/t1", "group/t0", "group/tier-auto", "group/pojia", "group/locmodel"]);
       var coachModels = coachModelsTuple[0];
       var setCoachModels = coachModelsTuple[1];
@@ -325,6 +334,7 @@ window.__ModuleLoader__.load({
           var data = await res.json();
           setCoachEnabled(data.enabled !== false);
           if (data.model) setCoachModel(data.model);
+          setCoachFallbackModel(typeof data.fallbackModel === "string" ? data.fallbackModel : "");
           var list = Array.isArray(data.availableModels) ? data.availableModels : [];
           if (list.length > 0 || data.model) {
             setCoachModels(Array.from(new Set(list.concat(data.model ? [data.model] : []))));
@@ -468,8 +478,11 @@ window.__ModuleLoader__.load({
           var nextOn = data.enabled !== false;
           setCoachEnabled(nextOn);
           if (data.model) setCoachModel(data.model);
+          if (typeof data.fallbackModel === "string") setCoachFallbackModel(data.fallbackModel);
           var msg = nextOn
-            ? "随身辅助大脑已上岗（" + (data.model || coachModel) + "）"
+            ? (patch.fallbackModel !== undefined
+                ? (data.fallbackModel ? "已设备用组：" + data.fallbackModel : "已改为拒答时仅醒目提醒")
+                : "随身辅助大脑已上岗（" + (data.model || coachModel) + "）")
             : "随身辅助大脑已休息（已实时卸载，0 花费）";
           flashTip(msg);
           flashCoachTip(msg);
@@ -515,10 +528,11 @@ window.__ModuleLoader__.load({
             return;
           }
           var data = await res.json();
+          setCoachNotice(data.notice || "");
           setCoachOutput(data.refinedPrompt || "");
           setCoachChecklist(Array.isArray(data.checklist) ? data.checklist : []);
           setCoachMeta(
-            (data.fallbackOffline ? "离线模板兜底" : "已由 " + data.model + " 生成") +
+            (data.refused ? "⚠️ 辅助大脑拒答" : data.fallbackOffline ? "离线模板兜底" : "已由 " + data.model + " 生成") +
             (data.usedMemory ? " · 已附带记忆本" : "")
           );
           if (mode === "clarify") {
@@ -528,7 +542,7 @@ window.__ModuleLoader__.load({
           if (data.plan) {
             setCoachActivePlan(data.plan);
           }
-          flashCoachTip(data.fallbackOffline ? "网关暂不可用，已用本地模板兜底" : "已生成完毕，可一键复制");
+          flashCoachTip(data.refused ? "辅助大脑拒绝了本次整理，请查看上方提醒" : data.fallbackOffline ? "网关暂不可用，已用本地模板兜底" : "已生成完毕，可一键复制");
         } finally {
           setCoachBusy(false);
         }
@@ -776,6 +790,7 @@ window.__ModuleLoader__.load({
                 h(
                   "div",
                   { style: { flex: 1, minWidth: "220px" } },
+                  h("div", { className: "dsh-evo-role-desc", style: { marginBottom: "4px" } }, "主选辅助大脑路由组"),
                   h(
                     "select",
                     {
@@ -788,6 +803,26 @@ window.__ModuleLoader__.load({
                     Array.from(new Set(coachModels.concat(coachModel ? [coachModel] : []))).map(function (m) {
                       return h("option", { key: m, value: m }, GROUP_LABELS[m] || m);
                     })
+                  )
+                ),
+                h(
+                  "div",
+                  { style: { flex: 1, minWidth: "220px" } },
+                  h("div", { className: "dsh-evo-role-desc", style: { marginBottom: "4px" } }, "拒答/失败时自动切备用组"),
+                  h(
+                    "select",
+                    {
+                      className: "dsh-evo-select",
+                      value: coachFallbackModel,
+                      disabled: !coachEnabled,
+                      "aria-label": "随身辅助大脑备用路由组",
+                      onChange: function (e) { saveCoachConfig({ fallbackModel: e.target.value }); },
+                    },
+                    [h("option", { key: "__none__", value: "" }, "不自动切换（仅醒目提醒）")].concat(
+                      Array.from(new Set(coachModels.concat(coachFallbackModel ? [coachFallbackModel] : []))).map(function (m) {
+                        return h("option", { key: m, value: m }, GROUP_LABELS[m] || m);
+                      })
+                    )
                   )
                 ),
                 h(
@@ -1065,6 +1100,26 @@ window.__ModuleLoader__.load({
                     ),
                     h(
                       "div",
+                      { style: { flex: 1, minWidth: "220px" } },
+                      h("div", { className: "dsh-evo-role-desc", style: { marginBottom: "4px" } }, "拒答/失败时自动切备用组"),
+                      h(
+                        "select",
+                        {
+                          className: "dsh-evo-select",
+                          value: coachFallbackModel,
+                          disabled: !coachEnabled,
+                          "aria-label": "提示词助手备用路由组",
+                          onChange: function (e) { saveCoachConfig({ fallbackModel: e.target.value }); },
+                        },
+                        [h("option", { key: "__none__", value: "" }, "不自动切换（仅醒目提醒）")].concat(
+                          Array.from(new Set(coachModels.concat(coachFallbackModel ? [coachFallbackModel] : []))).map(function (m) {
+                            return h("option", { key: m, value: m }, GROUP_LABELS[m] || m);
+                          })
+                        )
+                      )
+                    ),
+                    h(
+                      "div",
                       { style: { flex: 1, minWidth: "200px" } },
                       h("div", { className: "dsh-evo-role-desc", style: { marginBottom: "4px" } }, "附带记忆本范围（自动带上 USER.md）"),
                       h(
@@ -1103,6 +1158,9 @@ window.__ModuleLoader__.load({
                     h("button", { type: "button", className: "dsh-evo-btn primary", disabled: coachBusy || !coachEnabled, onClick: function () { runCoach("plan", false); } }, "③ 强脑出施工清单（弱脑照着干）"),
                     h("span", { className: "dsh-evo-tip", role: "status" }, coachTip)
                   ),
+                  coachNotice
+                    ? h("div", { className: "dsh-evo-alert", role: "alert" }, coachNotice)
+                    : null,
                   coachActivePlan && Array.isArray(coachActivePlan.steps) && coachActivePlan.steps.length > 0
                     ? h(
                         "div",

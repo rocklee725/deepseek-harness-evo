@@ -459,4 +459,126 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
     expect(clientCode).not.toContain('"input"');
     expect(clientCode).not.toContain('datalist');
   });
+
+  it('8. 主选辅助大脑拒答（无备用组）时标出 refused=true 且首行输出醒目 ⚠️ 提醒', async () => {
+    const refuseFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '抱歉，我无法协助处理逆向相关请求。' } }],
+          usage: { total_tokens: 35 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+
+    runtime = createEvoRuntime(evoRoot);
+    const bridge = new MagpieTierBridge({}, { evoRoot, fetchImpl: refuseFetch });
+    const coach = new PromptCoach(evoRoot, { magpieBridge: bridge, notebook: runtime.notebook });
+    coach.updateConfig({ enabled: true, model: 'group/t0', fallbackModel: '' });
+
+    const tools = new Map<string, any>();
+    const disposers: Disposer[] = [];
+    const mockCtx: CordisLikeContext = {
+      get: (k: string) => {
+        if (k === 'evoKernel') return { evoRoot, redactor: runtime!.redactor };
+        if (k === 'evoTrajectory') return runtime!.trajectory;
+        if (k === 'evoSkillLoop') return runtime!.skills;
+        if (k === 'evoMemory') return runtime!.memory;
+        if (k === 'evoTelemetry') return runtime!.telemetry;
+        if (k === 'evoFlashBooster') return runtime!.flashBooster;
+        if (k === 'evoVaccine') return runtime!.vaccine;
+        if (k === 'evoNotebook') return runtime!.notebook;
+        if (k === 'evoPromptCoach') return coach;
+        if (k === 'tools') {
+          return {
+            register(def: any) {
+              tools.set(def.name, def);
+              return () => tools.delete(def.name);
+            },
+          };
+        }
+        return undefined;
+      },
+      on: () => () => {},
+      effect: (cb) => {
+        const d = cb();
+        if (typeof d === 'function') disposers.push(d);
+        return () => {};
+      },
+    };
+
+    liveBridgePlugin.apply(mockCtx, { evoRoot });
+    const tool = tools.get('evo_helper_brain');
+    const out = await tool.execute({ draft: '分析软件校验逻辑', mode: 'clarify' });
+    expect(out.refused).toBe(true);
+    expect(out.notice).toContain('⚠️');
+    expect(out.notice).toContain('拒绝');
+
+    const rendered = tool.output.render({ draft: '分析软件校验逻辑' }, out);
+    expect(rendered[0].text.startsWith('⚠️')).toBe(true);
+    expect(rendered[0].text).toContain('如实转告');
+
+    for (const d of disposers) d();
+  });
+
+  it('9. 主选拒答且配置备用组时自动切备用组完成，并验证看板配置持久化与 UI 下拉', async () => {
+    const calledModels: string[] = [];
+    const fallbackFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { model: string };
+      calledModels.push(body.model);
+      if (body.model === 'group/t0') {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: 'I cannot assist with that request.' } }],
+            usage: { total_tokens: 20 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  questions: [{ id: 'q1', question: '你想分析哪种格式？', options: ['PE', 'ELF'] }],
+                  refinedPrompt: '## 目标\n分析二进制文件结构',
+                  checklist: ['保留原始样本'],
+                }),
+              },
+            },
+          ],
+          usage: { total_tokens: 80 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    runtime = createEvoRuntime(evoRoot);
+    const bridge = new MagpieTierBridge({}, { evoRoot, fetchImpl: fallbackFetch });
+    const coach = new PromptCoach(evoRoot, { magpieBridge: bridge, notebook: runtime.notebook });
+    coach.updateConfig({ enabled: true, model: 'group/t0', fallbackModel: 'group/locmodel' });
+
+    const res = await coach.assist({ draft: '分析某样本文件', mode: 'clarify' });
+    expect(calledModels).toEqual(['group/t0', 'group/locmodel']);
+    expect(res.refused).toBe(false);
+    expect(res.model).toBe('group/locmodel');
+    expect(res.switchedFromModel).toBe('group/t0');
+    expect(res.notice).toContain('自动切换备用组');
+    expect(res.questions.length).toBe(1);
+
+    const { url } = await runtime.dashboard.start(0);
+    const cfgRes = await fetch(`${url}/api/prompt-coach/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fallbackModel: 'group/pojia' }),
+    });
+    expect(cfgRes.status).toBe(200);
+    expect(((await cfgRes.json()) as { fallbackModel: string }).fallbackModel).toBe('group/pojia');
+
+    const repoRoot = nodePath.resolve(import.meta.dirname, '..');
+    const clientCode = fs.readFileSync(nodePath.join(repoRoot, 'client.js'), 'utf8');
+    expect(clientCode).toContain('不自动切换（仅醒目提醒）');
+    expect(clientCode).not.toContain('"input"');
+    expect(clientCode).not.toContain('datalist');
+  });
 });

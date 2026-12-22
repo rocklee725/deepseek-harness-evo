@@ -457,12 +457,17 @@ export interface PromptCoachRequest {
 export interface PromptCoachConfig {
     enabled: boolean;
     model: string;
+    fallbackModel?: string;
     updatedAt: string;
 }
 export interface PromptCoachResult {
     mode: 'clarify' | 'rewrite' | 'plan' | 'review';
     model: string;
     enabled: boolean;
+    refused?: boolean;
+    refusedModel?: string;
+    switchedFromModel?: string;
+    notice?: string;
     questions: PromptCoachQuestion[];
     refinedPrompt: string;
     checklist: string[];

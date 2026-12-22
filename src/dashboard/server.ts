@@ -138,6 +138,7 @@ function renderDashboardHtml(): string {
     .dsh-evo-opt-btn:hover { color: var(--dsh-evo-text); border-color: var(--dsh-evo-accent); }
     .dsh-evo-opt-btn.selected { background: rgba(59,130,246,0.18); border-color: var(--dsh-evo-accent); color: var(--dsh-evo-text); font-weight: 600; }
     .dsh-evo-checklist { margin: 0; padding-left: 18px; color: var(--dsh-evo-secondary); font-size: 12.5px; display: grid; gap: 4px; }
+    .dsh-evo-alert { padding: 10px 14px; border-radius: 9px; border: 1px solid rgba(245,158,11,0.45); background: rgba(245,158,11,0.12); color: #fcd34d; font-size: 13px; line-height: 1.5; }
     @media (max-width: 900px) {
       .dsh-evo-metric.secondary { grid-column: span 6; }
       .dsh-evo-roster-grid, .dsh-evo-mem-grid { grid-template-columns: 1fr; }
@@ -229,7 +230,12 @@ function renderDashboardHtml(): string {
               <div class="dsh-evo-role-desc">打开后，平时聊天自动支持「理清模糊需求 + 强脑出施工清单让弱脑照着干」；关掉即卸载工具（0 花费）</div>
             </div>
             <div style="min-width:220px;flex:1;">
+              <div class="dsh-evo-role-desc" style="margin-bottom:4px;">主选辅助大脑路由组</div>
               <select id="mdl-coach" class="dsh-evo-select" aria-label="随身辅助大脑路由组" onchange="saveCoachConfig({ model: this.value })"></select>
+            </div>
+            <div style="min-width:220px;flex:1;">
+              <div class="dsh-evo-role-desc" style="margin-bottom:4px;">拒答/失败时自动切备用组</div>
+              <select id="mdl-coachFallback" class="dsh-evo-select" aria-label="随身辅助大脑备用路由组" onchange="saveCoachConfig({ fallbackModel: this.value })"></select>
             </div>
             <div class="dsh-evo-switch" onclick="toggleCoachEnabled()">
               <span id="txt-coach">已上岗</span>
@@ -327,6 +333,10 @@ function renderDashboardHtml(): string {
                 <div class="dsh-evo-role-desc" style="margin-bottom:4px;">选择辅助大脑（Magpie 路由组，切换即记住）</div>
                 <select id="coachModelSelect" class="dsh-evo-select" aria-label="提示词助手路由组" onchange="saveCoachModel(this.value)"></select>
               </div>
+              <div style="flex:1;min-width:220px;">
+                <div class="dsh-evo-role-desc" style="margin-bottom:4px;">拒答/失败时自动切备用组</div>
+                <select id="coachFallbackSelect" class="dsh-evo-select" aria-label="提示词助手备用路由组" onchange="saveCoachConfig({ fallbackModel: this.value })"></select>
+              </div>
               <div style="flex:1;min-width:200px;">
                 <div class="dsh-evo-role-desc" style="margin-bottom:4px;">附带记忆本范围（自动带上 USER.md）</div>
                 <select id="coachProjSelect" class="dsh-evo-select" aria-label="附带项目记忆本"></select>
@@ -344,6 +354,8 @@ function renderDashboardHtml(): string {
               <button id="coachPlanBtn" class="dsh-evo-btn primary" onclick="runCoach('plan')">③ 强脑出施工清单（弱脑照着干）</button>
               <span id="coachTip" class="dsh-evo-status-msg" role="status"></span>
             </div>
+
+            <div id="coachNotice" class="dsh-evo-alert" role="alert" hidden></div>
 
             <div id="coachPlanWrap" class="dsh-evo-mem-card" hidden></div>
 
@@ -376,6 +388,7 @@ function renderDashboardHtml(): string {
     let coachAnswers = {};
     let coachEnabled = true;
     let coachModel = 'group/t2';
+    let coachFallbackModel = '';
     let coachActivePlan = null;
     const GROUP_LABELS = {
       'group/t2': 'group/t2 — T2 强力与免费（DeepSeek Flash 优先）',
@@ -422,6 +435,15 @@ function renderDashboardHtml(): string {
         if (!el) return;
         el.innerHTML = list.map(m => '<option value="'+esc(m)+'">'+esc(GROUP_LABELS[m] || m)+'</option>').join('');
         el.value = coachModel;
+        el.disabled = !coachEnabled;
+      });
+      const fbList = Array.from(new Set([...list, ...(coachFallbackModel ? [coachFallbackModel] : [])]));
+      ['mdl-coachFallback', 'coachFallbackSelect'].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.innerHTML = '<option value="">不自动切换（仅醒目提醒）</option>' +
+          fbList.map(m => '<option value="'+esc(m)+'">'+esc(GROUP_LABELS[m] || m)+'</option>').join('');
+        el.value = coachFallbackModel || '';
         el.disabled = !coachEnabled;
       });
       const card = document.getElementById('card-coachRole');
@@ -501,6 +523,7 @@ function renderDashboardHtml(): string {
       const data = await res.json();
       coachEnabled = data.enabled !== false;
       if (data.model) coachModel = data.model;
+      coachFallbackModel = typeof data.fallbackModel === 'string' ? data.fallbackModel : '';
       coachActivePlan = data.activePlan || null;
       renderCoachControls(data.availableModels || currentGroups || []);
       renderCoachPlan();
@@ -521,8 +544,13 @@ function renderDashboardHtml(): string {
         const data = await res.json();
         coachEnabled = data.enabled !== false;
         if (data.model) coachModel = data.model;
+        if (typeof data.fallbackModel === 'string') coachFallbackModel = data.fallbackModel;
         renderCoachControls(currentGroups);
-        const msg = coachEnabled ? ('随身辅助大脑已上岗（' + coachModel + '）') : '随身辅助大脑已休息（已实时卸载，0 花费）';
+        const msg = coachEnabled
+          ? (patch.fallbackModel !== undefined
+              ? (coachFallbackModel ? ('已设备用组：' + coachFallbackModel) : '已改为拒答时仅醒目提醒')
+              : ('随身辅助大脑已上岗（' + coachModel + '）'))
+          : '随身辅助大脑已休息（已实时卸载，0 花费）';
         showTip(msg);
         flashCoachTip(msg);
       }
@@ -582,10 +610,20 @@ function renderDashboardHtml(): string {
           return;
         }
         const data = await res.json();
+        const noticeEl = document.getElementById('coachNotice');
+        if (noticeEl) {
+          if (data.notice) {
+            noticeEl.textContent = data.notice;
+            noticeEl.hidden = false;
+          } else {
+            noticeEl.textContent = '';
+            noticeEl.hidden = true;
+          }
+        }
         document.getElementById('coachOutput').value = data.refinedPrompt || '';
         const list = Array.isArray(data.checklist) ? data.checklist : [];
         document.getElementById('coachChecklist').innerHTML = list.map(i => '<li>'+esc(i)+'</li>').join('');
-        document.getElementById('coachMeta').textContent = (data.fallbackOffline ? '离线模板兜底' : ('已由 ' + data.model + ' 生成')) +
+        document.getElementById('coachMeta').textContent = (data.refused ? '⚠️ 辅助大脑拒答' : data.fallbackOffline ? '离线模板兜底' : ('已由 ' + data.model + ' 生成')) +
           (data.usedMemory ? ' · 已附带记忆本' : '');
         if (mode === 'clarify') {
           coachQuestions = Array.isArray(data.questions) ? data.questions : [];
@@ -596,7 +634,7 @@ function renderDashboardHtml(): string {
           coachActivePlan = data.plan;
           renderCoachPlan();
         }
-        flashCoachTip(data.fallbackOffline ? '网关暂不可用，已用本地模板兜底' : '已生成完毕，可一键复制');
+        flashCoachTip(data.refused ? '辅助大脑拒绝了本次整理，请查看上方提醒' : data.fallbackOffline ? '网关暂不可用，已用本地模板兜底' : '已生成完毕，可一键复制');
       } finally {
         b1.disabled = !coachEnabled; b2.disabled = !coachEnabled; if (b3) b3.disabled = !coachEnabled;
       }
@@ -1053,6 +1091,7 @@ export class EvolutionDashboardServer {
               this.sendJson(res, 200, {
                 enabled: cfg.enabled,
                 model: cfg.model,
+                fallbackModel: cfg.fallbackModel ?? '',
                 availableModels: models,
                 gatewayReachable,
                 projects: this.notebook.listProjects(),
@@ -1107,7 +1146,11 @@ export class EvolutionDashboardServer {
           });
           req.on('end', () => {
             try {
-              const parsed = JSON.parse(body || '{}') as { enabled?: boolean; model?: string };
+              const parsed = JSON.parse(body || '{}') as {
+                enabled?: boolean;
+                model?: string;
+                fallbackModel?: string;
+              };
               const updated = this.promptCoach.updateConfig(parsed);
               this.sendJson(res, 200, updated);
             } catch (e) {
