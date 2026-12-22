@@ -45,6 +45,8 @@ export declare class MagpieTierBridge {
     }): Promise<{
         content: string;
         totalTokens?: number;
+        finishReason?: string;
+        reasoningTruncated?: boolean;
     }>;
     /**
      * 构造微剂量借脑回调：

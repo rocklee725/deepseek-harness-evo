@@ -564,26 +564,42 @@ export class PromptCoach {
                   '{"refinedPrompt":"包含 目标 / 背景与约定 / 具体要求 / 验收标准 的完整提示词","checklist":["核对点1","核对点2"]}',
                 ].join('\n');
 
-    const maxTokens = mode === 'plan' ? 900 : mode === 'review' || mode === 'verify' ? 650 : 700;
+    const maxTokens = mode === 'plan' ? 3200 : mode === 'review' || mode === 'verify' ? 2400 : 2200;
     const fallbackModel = (currentCfg.fallbackModel ?? '').trim();
     const canFallback = Boolean(fallbackModel) && fallbackModel !== targetModel;
 
     type AttemptOutcome =
       | { kind: 'ok'; result: PromptCoachResult }
       | { kind: 'refused'; model: string; snippet: string; totalTokens?: number }
-      | { kind: 'error'; model: string };
+      | { kind: 'error'; model: string; reason: string };
 
     const tryModel = async (modelId: string): Promise<AttemptOutcome> => {
       try {
-        const reply = await this.magpieBridge.chatCompletion({
+        let reply = await this.magpieBridge.chatCompletion({
           model: modelId,
           systemPrompt,
           userPrompt,
           maxTokens,
         });
-        const content = reply.content.trim();
+        let content = reply.content.trim();
+        if (!content && (reply.finishReason === 'length' || reply.reasoningTruncated)) {
+          reply = await this.magpieBridge.chatCompletion({
+            model: modelId,
+            systemPrompt,
+            userPrompt,
+            maxTokens: Math.max(maxTokens * 2, 5600),
+          });
+          content = reply.content.trim();
+        }
         if (!content) {
-          return { kind: 'error', model: modelId };
+          return {
+            kind: 'error',
+            model: modelId,
+            reason:
+              reply.finishReason === 'length'
+                ? '模型思考耗尽输出上限，正文为空'
+                : '模型返回空内容',
+          };
         }
 
         const parsed = parseJsonObject(content);
@@ -839,8 +855,12 @@ export class PromptCoach {
             ...(typeof reply.totalTokens === 'number' ? { totalTokens: reply.totalTokens } : {}),
           },
         };
-      } catch {
-        return { kind: 'error', model: modelId };
+      } catch (err) {
+        const reason = (err instanceof Error ? err.message : String(err))
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 120);
+        return { kind: 'error', model: modelId, reason: reason || '未知异常' };
       }
     };
 
@@ -855,7 +875,7 @@ export class PromptCoach {
           ...(notice ? { notice } : {}),
           questions: [],
           refinedPrompt: formatPlanAsPrompt(plan),
-          checklist: ['当前网关不可用，已生成本地通用施工清单兜底'],
+          checklist: ['本次未拿到模型回复，已生成本地通用施工清单兜底'],
           plan,
           usedMemory,
           redactedFields,
@@ -871,8 +891,8 @@ export class PromptCoach {
           ...(refused ? { refused: true, refusedModel } : { refused: false }),
           ...(notice ? { notice } : {}),
           questions: [],
-          refinedPrompt: `${errHint}网关暂不可用。建议先检查首条报错所在文件与参数，回退到最小可运行改动后重跑验证。`,
-          checklist: ['当前网关不可用，已提供本地纠偏建议'],
+          refinedPrompt: `${errHint}本次未拿到模型回复。建议先检查首条报错所在文件与参数，回退到最小可运行改动后重跑验证。`,
+          checklist: ['本次未拿到模型回复，已提供本地纠偏建议'],
           ...(existingPlan ? { plan: existingPlan } : {}),
           usedMemory,
           redactedFields,
@@ -880,7 +900,7 @@ export class PromptCoach {
         };
       }
       if (mode === 'verify') {
-        const summary = '当前网关不可用，已跳过辅助大脑验收，请确认结果已实际运行通过后再交付。';
+        const summary = '本次未拿到模型回复，已跳过辅助大脑验收，请确认结果已实际运行通过后再交付。';
         return {
           mode,
           model: targetModel,
@@ -911,7 +931,7 @@ export class PromptCoach {
         ...(notice ? { notice } : {}),
         questions: mode === 'clarify' ? buildOfflineQuestions(draftRedacted.value) : [],
         refinedPrompt: buildOfflinePrompt(draftRedacted.value, safeAnswers, memoryText),
-        checklist: ['当前网关不可用，已使用本地模板兜底', '补充答案后可再次合成'],
+        checklist: ['本次未拿到模型回复，已使用本地模板兜底', '补充答案后可再次合成'],
         usedMemory,
         redactedFields,
         fallbackOffline: true,
@@ -980,8 +1000,10 @@ export class PromptCoach {
         const notice = `⚠️ 主选辅助大脑（${targetModel}）调用失败且备用组（${fallbackModel}）拒答，已自动跳过，交由当前对话模型自行判断处理。`;
         return buildSkipRefusalResult(fallbackModel, fallbackModel, notice, backup.totalTokens);
       }
+      const primaryErr = primary.kind === 'error' ? primary.reason : '未知错误';
+      const backupErr = backup.kind === 'error' ? backup.reason : '未知错误';
       return buildOfflineResult(
-        `⚠️ 主选辅助大脑（${targetModel}）与备用组（${fallbackModel}）均暂不可用，已使用本地模板兜底。`,
+        `⚠️ 主选辅助大脑（${targetModel}：${primaryErr}）与备用组（${fallbackModel}：${backupErr}）均未成功，已暂时使用本地模板兜底。`,
         false
       );
     }
@@ -991,6 +1013,9 @@ export class PromptCoach {
       return buildSkipRefusalResult(targetModel, targetModel, notice, primary.totalTokens);
     }
 
-    return buildOfflineResult();
+    return buildOfflineResult(
+      `⚠️ 辅助大脑（${targetModel}）本次未拿到有效回复（${primary.reason}），已暂时使用本地模板兜底。`,
+      false
+    );
   }
 }

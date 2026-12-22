@@ -21,7 +21,7 @@ export const DEFAULT_MAGPIE_ROUTING: MagpieTierRoutingConfig = {
   compactionModel: 'group/t2',
   auditorModel: 'group/t1',
   escalationModel: 'group/t0',
-  timeoutMs: 45000,
+  timeoutMs: 60000,
 };
 
 export const BUILTIN_MAGPIE_MODELS: string[] = [
@@ -44,8 +44,10 @@ export interface RoleRosterPatch {
 
 interface OpenAIChatResponse {
   choices?: Array<{
+    finish_reason?: string;
     message?: {
-      content?: string;
+      content?: string | Array<{ type?: string; text?: string }>;
+      reasoning_content?: string;
     };
   }>;
   usage?: {
@@ -110,7 +112,7 @@ export class MagpieTierBridge {
         gatewayBaseUrl: normalizeGatewayUrl(raw.gatewayBaseUrl ?? def.gatewayBaseUrl),
         ...(raw.apiKeyEnv ?? def.apiKeyEnv ? { apiKeyEnv: raw.apiKeyEnv ?? def.apiKeyEnv } : {}),
         timeoutMs:
-          typeof raw.timeoutMs === 'number' && raw.timeoutMs > 15000
+          typeof raw.timeoutMs === 'number' && raw.timeoutMs >= 60000
             ? raw.timeoutMs
             : def.timeoutMs,
         dailyWorker: {
@@ -232,11 +234,17 @@ export class MagpieTierBridge {
     userPrompt: string;
     maxTokens?: number;
     timeoutMs?: number;
-  }): Promise<{ content: string; totalTokens?: number }> {
+  }): Promise<{
+    content: string;
+    totalTokens?: number;
+    finishReason?: string;
+    reasoningTruncated?: boolean;
+  }> {
+    const effectiveTimeoutMs = input.timeoutMs ?? this.config.timeoutMs;
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(),
-      input.timeoutMs ?? this.config.timeoutMs
+      effectiveTimeoutMs
     );
 
     try {
@@ -259,17 +267,46 @@ export class MagpieTierBridge {
       });
 
       if (!res.ok) {
-        throw new Error(`Magpie 网关返回异常状态 HTTP ${res.status}`);
+        let detail = '';
+        try {
+          const errText = await res.text();
+          detail = errText.replace(/\s+/g, ' ').trim().slice(0, 100);
+        } catch {
+          // 忽略读取错误体失败
+        }
+        throw new Error(`Magpie 网关返回 HTTP ${res.status}${detail ? `（${detail}）` : ''}`);
       }
 
       const data = (await res.json()) as OpenAIChatResponse;
-      const content = data.choices?.[0]?.message?.content?.trim() ?? '';
+      const choice = data.choices?.[0];
+      const rawContent = choice?.message?.content;
+      const content =
+        typeof rawContent === 'string'
+          ? rawContent.trim()
+          : Array.isArray(rawContent)
+            ? rawContent
+                .filter((part) => part && typeof part.text === 'string' && (!part.type || part.type === 'text'))
+                .map((part) => part.text ?? '')
+                .join('')
+                .trim()
+            : '';
+      const finishReason = choice?.finish_reason;
+      const reasoningContent = choice?.message?.reasoning_content;
+      const reasoningTruncated =
+        !content && finishReason === 'length' && Boolean(reasoningContent);
       return {
         content,
         ...(typeof data.usage?.total_tokens === 'number'
           ? { totalTokens: data.usage.total_tokens }
           : {}),
+        ...(typeof finishReason === 'string' ? { finishReason } : {}),
+        ...(reasoningTruncated ? { reasoningTruncated: true } : {}),
       };
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new Error(`请求超时（超过 ${Math.round(effectiveTimeoutMs / 1000)} 秒）`);
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }

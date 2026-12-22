@@ -324,7 +324,7 @@ function buildHelperBrainToolDef(promptCoach, getActiveProjectId) {
             },
         },
         host: 'independent',
-        timeoutMs: 45000,
+        timeoutMs: 65000,
         async execute(args) {
             const mode = args.mode === 'rewrite' ||
                 args.mode === 'plan' ||

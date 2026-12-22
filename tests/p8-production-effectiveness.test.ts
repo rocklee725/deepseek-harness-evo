@@ -222,8 +222,8 @@ describe('DSH-Evo P8 实战效能升级验收测试（真裁切/真疫苗/持久
     ctx2.disposeAll();
   });
 
-  it('4. 轨迹过滤心跳噪音并正确映射事件类型与截断长字段，且 Magpie 默认超时为 45s', () => {
-    expect(DEFAULT_MAGPIE_ROUTING.timeoutMs).toBe(45000);
+  it('4. 轨迹过滤心跳噪音并正确映射事件类型与截断长字段，且 Magpie 默认超时为 60s', () => {
+    expect(DEFAULT_MAGPIE_ROUTING.timeoutMs).toBe(60000);
 
     runtime = createEvoRuntime(evoRoot);
     const ctx = new MockPipelineCtx();

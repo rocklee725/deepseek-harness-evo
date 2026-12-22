@@ -768,4 +768,75 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
     expect(clientCode).not.toContain('"input"');
     expect(clientCode).not.toContain('datalist');
   });
+
+  it('12. 思考模型耗尽 max_tokens 正文为空时自动放大重试一次，持续失败则透传真实错误原因', async () => {
+    const requestedMaxTokens: number[] = [];
+    const retryFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { max_tokens?: number };
+      requestedMaxTokens.push(body.max_tokens ?? 0);
+      if (requestedMaxTokens.length === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: 'length',
+                message: {
+                  content: '',
+                  reasoning_content: 'thinking deeply...',
+                },
+              },
+            ],
+            usage: { total_tokens: 3200 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  goal: '完成只读验证',
+                  steps: [
+                    { id: 's1', title: '核对证据', action: '检查已有输出', verifyHint: '字段完整' },
+                    { id: 's2', title: '定点验证', action: '读取目标字段', verifyHint: '结果稳定' },
+                  ],
+                  verifyCommand: '核对验证记录',
+                  replanTriggers: ['字段与预期不一致'],
+                  refinedPrompt: '按 2 步完成验证',
+                  checklist: ['只读未修改内存'],
+                }),
+              },
+            },
+          ],
+          usage: { total_tokens: 1850 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    runtime = createEvoRuntime(evoRoot);
+    const bridge = new MagpieTierBridge({}, { evoRoot, fetchImpl: retryFetch });
+    const coach = new PromptCoach(evoRoot, { magpieBridge: bridge, notebook: runtime.notebook });
+    coach.updateConfig({ enabled: true, model: 'group/t1', fallbackModel: '' });
+
+    const planRes = await coach.assist({ draft: '分析复杂只读结构', mode: 'plan' });
+    expect(requestedMaxTokens.length).toBe(2);
+    expect(requestedMaxTokens[0]).toBe(3200);
+    expect(requestedMaxTokens[1]).toBeGreaterThanOrEqual(4800);
+    expect(planRes.fallbackOffline).toBe(false);
+    expect(planRes.plan?.steps.length).toBeGreaterThan(0);
+
+    const errFetch: typeof fetch = async () =>
+      new Response('Bad Gateway', { status: 502 });
+    const errBridge = new MagpieTierBridge({}, { evoRoot, fetchImpl: errFetch });
+    const errCoach = new PromptCoach(evoRoot, { magpieBridge: errBridge, notebook: runtime.notebook });
+    errCoach.updateConfig({ enabled: true, model: 'group/t1', fallbackModel: '' });
+
+    const errRes = await errCoach.assist({ draft: '分析复杂只读结构', mode: 'plan' });
+    expect(errRes.fallbackOffline).toBe(true);
+    expect(errRes.notice).toContain('HTTP 502');
+  });
 });

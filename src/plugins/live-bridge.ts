@@ -361,7 +361,7 @@ function buildHelperBrainToolDef(
       },
     },
     host: 'independent',
-    timeoutMs: 45000,
+    timeoutMs: 65000,
     async execute(args: {
       draft: string;
       mode?: 'clarify' | 'rewrite' | 'plan' | 'review' | 'verify';
