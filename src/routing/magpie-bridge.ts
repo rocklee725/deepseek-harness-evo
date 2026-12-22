@@ -21,7 +21,7 @@ export const DEFAULT_MAGPIE_ROUTING: MagpieTierRoutingConfig = {
   compactionModel: 'group/t2',
   auditorModel: 'group/t1',
   escalationModel: 'group/t0',
-  timeoutMs: 15000,
+  timeoutMs: 45000,
 };
 
 export const BUILTIN_MAGPIE_MODELS: string[] = [
@@ -109,7 +109,10 @@ export class MagpieTierBridge {
       return {
         gatewayBaseUrl: normalizeGatewayUrl(raw.gatewayBaseUrl ?? def.gatewayBaseUrl),
         ...(raw.apiKeyEnv ?? def.apiKeyEnv ? { apiKeyEnv: raw.apiKeyEnv ?? def.apiKeyEnv } : {}),
-        timeoutMs: typeof raw.timeoutMs === 'number' ? raw.timeoutMs : def.timeoutMs,
+        timeoutMs:
+          typeof raw.timeoutMs === 'number' && raw.timeoutMs > 15000
+            ? raw.timeoutMs
+            : def.timeoutMs,
         dailyWorker: {
           enabled: raw.dailyWorker?.enabled ?? def.dailyWorker.enabled,
           model: raw.dailyWorker?.model?.trim() || def.dailyWorker.model,
@@ -228,9 +231,13 @@ export class MagpieTierBridge {
     systemPrompt?: string;
     userPrompt: string;
     maxTokens?: number;
+    timeoutMs?: number;
   }): Promise<{ content: string; totalTokens?: number }> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
+    const timer = setTimeout(
+      () => controller.abort(),
+      input.timeoutMs ?? this.config.timeoutMs
+    );
 
     try {
       const messages: Array<{ role: 'system' | 'user'; content: string }> = [];

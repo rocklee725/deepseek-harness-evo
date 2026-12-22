@@ -41,6 +41,7 @@ export declare class MagpieTierBridge {
         systemPrompt?: string;
         userPrompt: string;
         maxTokens?: number;
+        timeoutMs?: number;
     }): Promise<{
         content: string;
         totalTokens?: number;

@@ -22,6 +22,51 @@ export function apply(ctx: CordisLikeContext, config: EvoRootConfig = {}): Dispo
     else ctx.evoTrajectory = store;
 
     // 监听 DSH 标准 session/event（兼容真实 2 参数 (session, event) 与旧 1 参数 payload 格式）
+    const NOISE_EVENTS = new Set([
+      'step/start',
+      'step/end',
+      'turn/start',
+      'tool/result',
+      'assistant/delta',
+      'text/delta',
+      'reasoning/delta',
+    ]);
+    const ALLOWED_KINDS = new Set([
+      'session/start',
+      'prompt/system',
+      'user/message',
+      'user/interrupt',
+      'assistant/reasoning',
+      'assistant/message',
+      'tool/before',
+      'tool/after',
+      'tool/blocked_by_vaccine',
+      'skill/loaded',
+      'git/diff_captured',
+      'session/end',
+    ]);
+    const EVENT_MAP: Record<string, string> = {
+      'tool/call': 'tool/before',
+      'turn/end': 'session/end',
+    };
+
+    const compactValue = (val: unknown, depth = 0): unknown => {
+      if (typeof val === 'string') {
+        return val.length > 1200 ? `${val.slice(0, 1200)}…[已截断]` : val;
+      }
+      if (depth >= 4 || val === null || typeof val !== 'object') return val;
+      if (Array.isArray(val)) {
+        return val.slice(0, 16).map((item) => compactValue(item, depth + 1));
+      }
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        // 丢弃体积极大的 diff 原文块，避免单条 JSONL 虚胖
+        if (k === 'diffs' && depth >= 1) continue;
+        out[k] = compactValue(v, depth + 1);
+      }
+      return out;
+    };
+
     const offSessionEvent = ctx.on('session/event', (sessionOrPayload: unknown, maybeEvent?: unknown) => {
       try {
         const isTwoArg = maybeEvent !== undefined;
@@ -33,6 +78,17 @@ export function apply(ctx: CordisLikeContext, config: EvoRootConfig = {}): Dispo
           ? (isTwoArg ? maybeEvent : sessionOrPayload)
           : {}) as Record<string, unknown>;
 
+        const rawType = typeof eventObj.type === 'string' ? eventObj.type : '';
+        if (isTwoArg && NOISE_EVENTS.has(rawType)) {
+          return;
+        }
+
+        const mappedType = EVENT_MAP[rawType] ?? (rawType || (isTwoArg ? '' : 'user/message'));
+        if (isTwoArg && !ALLOWED_KINDS.has(mappedType)) {
+          // 忽略未知的真实 DSH 内部事件，避免错误归类为 user/message
+          return;
+        }
+
         const sessionId =
           typeof sessionObj?.id === 'string' && sessionObj.id
             ? sessionObj.id
@@ -40,22 +96,7 @@ export function apply(ctx: CordisLikeContext, config: EvoRootConfig = {}): Dispo
               ? eventObj.sessionId
               : 'default-session';
 
-        const eventType = typeof eventObj.type === 'string' ? eventObj.type : 'user/message';
-        const allowedKinds = new Set([
-          'session/start',
-          'prompt/system',
-          'user/message',
-          'user/interrupt',
-          'assistant/reasoning',
-          'assistant/message',
-          'tool/before',
-          'tool/after',
-          'tool/blocked_by_vaccine',
-          'skill/loaded',
-          'git/diff_captured',
-          'session/end',
-        ]);
-        const kind = (allowedKinds.has(eventType) ? eventType : 'user/message') as
+        const kind = (ALLOWED_KINDS.has(mappedType) ? mappedType : 'user/message') as
           | 'session/start'
           | 'prompt/system'
           | 'user/message'
@@ -69,15 +110,15 @@ export function apply(ctx: CordisLikeContext, config: EvoRootConfig = {}): Dispo
           | 'git/diff_captured'
           | 'session/end';
 
-        const payload =
+        const rawPayload =
           isTwoArg && eventObj.data && typeof eventObj.data === 'object'
-            ? { type: eventType, ...(eventObj.data as Record<string, unknown>) }
+            ? { type: rawType || mappedType, ...(eventObj.data as Record<string, unknown>) }
             : eventObj;
 
         store.append({
           sessionId,
           kind,
-          payload,
+          payload: compactValue(rawPayload) as Record<string, unknown>,
         });
       } catch {
         // 避免轨迹记录异常影响真实对话流程

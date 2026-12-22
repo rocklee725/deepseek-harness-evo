@@ -8,6 +8,8 @@ export interface DreamerPluginConfig extends EvoRootConfig {
     schedule?: string;
     staleDays?: number;
     similarityThreshold?: number;
+    autoSchedule?: boolean;
+    checkIntervalMs?: number;
 }
 export declare function apply(ctx: CordisLikeContext, config?: DreamerPluginConfig): Disposer;
 export { EvoDreamer } from '../dreamer/dreamer.js';

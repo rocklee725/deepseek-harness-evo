@@ -1,6 +1,8 @@
 /**
  * Cordis 插件：L3 夜间做梦巩固与 Skill GC（evo-dreamer）
  */
+import * as fs from 'node:fs';
+import * as nodePath from 'node:path';
 import { EvoDreamer } from '../dreamer/dreamer.js';
 import { resolveEvoRoot } from '../types.js';
 export const name = 'evo-dreamer';
@@ -40,8 +42,37 @@ export function apply(ctx, config = {}) {
                     : config.similarityThreshold,
             });
         });
+        // 轻量每日自动巩固定时器（当天报告已存在则跳过，绝不重复烧预算，不阻止进程退出）
+        let autoTimer;
+        if (config.autoSchedule !== false) {
+            const intervalMs = Math.max(50, config.checkIntervalMs ?? 6 * 60 * 60 * 1000);
+            const runDailyIfDue = () => {
+                try {
+                    const today = new Date().toISOString().slice(0, 10);
+                    const todayReport = nodePath.join(evoRoot, 'reports', `${today}-evolution.md`);
+                    if (fs.existsSync(todayReport))
+                        return;
+                    dreamer.runConsolidation({
+                        dryRun: false,
+                        staleDays: config.staleDays,
+                        similarityThreshold: config.similarityThreshold,
+                    });
+                }
+                catch {
+                    // 自动整理异常绝不影响宿主运行
+                }
+            };
+            autoTimer = setInterval(runDailyIfDue, intervalMs);
+            if (typeof autoTimer.unref === 'function') {
+                autoTimer.unref();
+            }
+        }
         return () => {
             offSchedule();
+            if (autoTimer) {
+                clearInterval(autoTimer);
+                autoTimer = undefined;
+            }
             if (typeof ctx.set === 'function')
                 ctx.set('evoDreamer', undefined);
             else if (ctx.evoDreamer === dreamer)

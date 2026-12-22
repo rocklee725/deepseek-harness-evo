@@ -361,7 +361,7 @@ function buildHelperBrainToolDef(
       },
     },
     host: 'independent',
-    timeoutMs: 30000,
+    timeoutMs: 45000,
     async execute(args: {
       draft: string;
       mode?: 'clarify' | 'rewrite' | 'plan' | 'review' | 'verify';
@@ -410,6 +410,7 @@ export function apply(ctx: CordisLikeContext, config: EvoRootConfig = {}): Dispo
   const memory = getService<MemoryStore>(ctx, 'evoMemory');
   const telemetry = getService<TelemetryCollector>(ctx, 'evoTelemetry');
   const flashBooster = getService<FlashBooster>(ctx, 'evoFlashBooster');
+  const vaccine = getService<VaccineEngine>(ctx, 'evoVaccine');
   const existingNotebook = getService<EvoNotebookStore>(ctx, 'evoNotebook');
 
   const evoRoot = resolveEvoRoot(config.evoRoot ?? kernel?.evoRoot);
@@ -425,12 +426,78 @@ export function apply(ctx: CordisLikeContext, config: EvoRootConfig = {}): Dispo
   const stats = readLiveStats(evoRoot);
   const maxLines = flashBooster?.config.toolOutputMaxLines ?? 60;
 
+  const NON_COMPACT_TOOLS = new Set([
+    'read_file',
+    'view_file',
+    'view_file_outline',
+    'view_code_item',
+    'evo_helper_brain',
+  ]);
+  const SHELL_TOOLS_RE = /(command|shell|bash|powershell|terminal|exec|grep|search|find)/i;
+
+  const stateDir = nodePath.join(evoRoot, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const candidatesPath = nodePath.join(stateDir, 'turn-candidates.json');
+
+  const loadCandidates = (): DistillCandidateSession[] => {
+    if (!fs.existsSync(candidatesPath)) return [];
+    try {
+      const raw = JSON.parse(fs.readFileSync(candidatesPath, 'utf8'));
+      return Array.isArray(raw) ? (raw as DistillCandidateSession[]).slice(-120) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const persistCandidates = (list: DistillCandidateSession[]) => {
+    try {
+      fs.writeFileSync(candidatesPath, JSON.stringify(list.slice(-120), null, 2), 'utf8');
+    } catch {
+      // 旁路候选落盘失败绝不阻断对话
+    }
+  };
+
+  const compressAdjacentTools = (
+    seq: Array<{ toolName: string; actionSummary: string }>
+  ): Array<{ toolName: string; actionSummary: string }> => {
+    const out: Array<{ toolName: string; actionSummary: string }> = [];
+    for (const step of seq) {
+      const prev = out[out.length - 1];
+      if (prev && prev.toolName.trim().toLowerCase() === step.toolName.trim().toLowerCase()) {
+        continue;
+      }
+      out.push(step);
+    }
+    return out;
+  };
+
+  const extractPatternWindows = (
+    seq: Array<{ toolName: string; actionSummary: string }>
+  ): Array<Array<{ toolName: string; actionSummary: string }>> => {
+    const clean = compressAdjacentTools(seq);
+    if (clean.length < 2) return [];
+    if (clean.length <= 4) return [clean];
+    const windows: Array<Array<{ toolName: string; actionSummary: string }>> = [];
+    const seen = new Set<string>();
+    for (const winLen of [3, 2]) {
+      for (let i = 0; i + winLen <= clean.length && windows.length < 6; i++) {
+        const slice = clean.slice(i, i + winLen);
+        const sig = slice.map((s) => s.toolName.trim().toLowerCase()).join(' -> ');
+        if (!seen.has(sig)) {
+          seen.add(sig);
+          windows.push(slice);
+        }
+      }
+    }
+    return windows;
+  };
+
   let activeProjectId: string | undefined;
   const turnToolBuffers = new Map<
     string,
     { toolSequence: Array<{ toolName: string; actionSummary: string }>; hadError: boolean; taskTitle: string }
   >();
-  const completedCandidates: DistillCandidateSession[] = [];
+  const completedCandidates: DistillCandidateSession[] = loadCandidates();
   const distilledSignatures = new Set<string>();
 
   const persistStats = () => {
@@ -504,32 +571,52 @@ export function apply(ctx: CordisLikeContext, config: EvoRootConfig = {}): Dispo
           const buf = turnToolBuffers.get(sessionId);
           turnToolBuffers.delete(sessionId);
 
-          if (buf && !buf.hadError && buf.toolSequence.length >= 2 && skillLoop) {
-            const signature = buf.toolSequence
-              .map((s) => s.toolName.trim().toLowerCase())
-              .join(' -> ');
-            completedCandidates.push({
-              sessionId: `${sessionId}-t${stats.liveTurns}`,
-              taskTitle: buf.taskTitle || `自动沉淀工作流`,
-              toolSequence: buf.toolSequence,
-              success: true,
-              tags: ['live-bridge'],
-            });
-            // 只保留最近 60 条候选避免内存增长
-            if (completedCandidates.length > 60) {
-              completedCandidates.splice(0, completedCandidates.length - 60);
+          // 容忍中途小试错，只要求本轮有 >= 2 步成功工具记录，抽取 2~4 步高频核心子序列并持久化
+          if (buf && buf.toolSequence.length >= 2 && skillLoop) {
+            const windows = extractPatternWindows(buf.toolSequence);
+            const turnKey = `${sessionId}-t${stats.liveTurns}`;
+            const touchedSigs: string[] = [];
+
+            for (const win of windows) {
+              const signature = win
+                .map((s) => s.toolName.trim().toLowerCase())
+                .join(' -> ');
+              touchedSigs.push(signature);
+              completedCandidates.push({
+                sessionId: turnKey,
+                taskTitle: buf.taskTitle || `自动沉淀工作流`,
+                toolSequence: win,
+                success: true,
+                tags: ['live-bridge'],
+              });
             }
-            if (!distilledSignatures.has(signature)) {
-              const matching = completedCandidates.filter(
-                (c) =>
-                  c.toolSequence.map((s) => s.toolName.trim().toLowerCase()).join(' -> ') ===
-                  signature
-              );
-              if (matching.length >= 3) {
-                const created = skillLoop.distillFromTrajectories(matching, 3);
+
+            if (completedCandidates.length > 120) {
+              completedCandidates.splice(0, completedCandidates.length - 120);
+            }
+            persistCandidates(completedCandidates);
+
+            const existingSkillSigs = new Set(
+              skillLoop.listAllActive().map((s) => s.id)
+            );
+            for (const signature of touchedSigs) {
+              if (distilledSignatures.has(signature)) continue;
+              const byTurn = new Map<string, DistillCandidateSession>();
+              for (const c of completedCandidates) {
+                const cSig = c.toolSequence
+                  .map((s) => s.toolName.trim().toLowerCase())
+                  .join(' -> ');
+                if (cSig === signature && !byTurn.has(c.sessionId)) {
+                  byTurn.set(c.sessionId, c);
+                }
+              }
+              if (byTurn.size >= 3) {
+                const matched = Array.from(byTurn.values()).slice(-5);
+                const created = skillLoop.distillFromTrajectories(matched, 3);
                 if (created.length > 0) {
                   distilledSignatures.add(signature);
-                  stats.autoDistilledSkills += created.length;
+                  const newlyAdded = created.filter((s) => !existingSkillSigs.has(s.id)).length;
+                  stats.autoDistilledSkills += newlyAdded > 0 ? newlyAdded : created.length;
                 }
               }
             }
@@ -541,19 +628,67 @@ export function apply(ctx: CordisLikeContext, config: EvoRootConfig = {}): Dispo
       }
     });
 
+    // 真实 DSH Pre-Tool 失败疫苗门禁（tools/pre-execute）
+    const offPreExecute = ctx.on(
+      'tools/pre-execute',
+      async (exec: unknown, next?: () => Promise<unknown> | unknown) => {
+        try {
+          if (vaccine && exec && typeof exec === 'object') {
+            const execObj = exec as Record<string, unknown>;
+            const toolName =
+              typeof execObj.name === 'string'
+                ? execObj.name
+                : typeof execObj.toolName === 'string'
+                  ? execObj.toolName
+                  : '';
+            if (toolName && toolName !== 'evo_helper_brain') {
+              const args =
+                execObj.arguments !== undefined ? execObj.arguments : execObj.args;
+              const hostObj =
+                execObj.host && typeof execObj.host === 'object'
+                  ? (execObj.host as Record<string, unknown>)
+                  : undefined;
+              const cwd =
+                typeof hostObj?.cwd === 'string' && hostObj.cwd
+                  ? hostObj.cwd
+                  : process.cwd();
+              const sessionId = extractExecSessionId(execObj);
+              const decision = vaccine.inspectToolCall(toolName, args, cwd, sessionId);
+              if (decision.action === 'block') {
+                return {
+                  kind: 'deny',
+                  reason: `[失败疫苗 ${decision.ruleId}] ${decision.reason}。建议修正：${decision.hint}`,
+                };
+              }
+              if (decision.action === 'rewrite') {
+                return {
+                  kind: 'deny',
+                  reason: `[失败疫苗建议修正 ${decision.ruleId}] ${decision.hint}。推荐参数：${JSON.stringify(decision.rewrittenArgs).slice(0, 300)}`,
+                };
+              }
+            }
+          }
+        } catch {
+          // 疫苗异常绝不阻断真实工具执行
+        }
+        return typeof next === 'function' ? next() : { kind: 'allow' };
+      }
+    );
+
     const offPostExecute = ctx.on(
       'tools/post-execute',
       async (exec: unknown, result: unknown, next?: () => Promise<unknown> | unknown) => {
+        const execObj = (exec && typeof exec === 'object' ? exec : {}) as Record<string, unknown>;
+        const resObj = (result && typeof result === 'object' ? result : {}) as Record<string, unknown>;
+        const toolName =
+          typeof execObj.name === 'string'
+            ? execObj.name
+            : typeof execObj.toolName === 'string'
+              ? execObj.toolName
+              : 'unknown_tool';
+
         try {
-          const execObj = (exec && typeof exec === 'object' ? exec : {}) as Record<string, unknown>;
-          const resObj = (result && typeof result === 'object' ? result : {}) as Record<string, unknown>;
           const sessionId = extractExecSessionId(execObj);
-          const toolName =
-            typeof execObj.name === 'string'
-              ? execObj.name
-              : typeof execObj.toolName === 'string'
-                ? execObj.toolName
-                : 'unknown_tool';
           const isError = Boolean(resObj.isError);
 
           stats.liveToolCalls += 1;
@@ -607,6 +742,61 @@ export function apply(ctx: CordisLikeContext, config: EvoRootConfig = {}): Dispo
 
         if (typeof next === 'function') {
           const downstream = await next();
+          // 真正把超长纯文本工具日志裁切后返回给 DSH（跳过 read_file 等文件读取工具和图片块）
+          try {
+            if (
+              flashBooster &&
+              !NON_COMPACT_TOOLS.has(toolName.toLowerCase()) &&
+              downstream &&
+              typeof downstream === 'object'
+            ) {
+              const dec = downstream as Record<string, unknown>;
+              if (dec.kind === 'accept' && dec.value === undefined) {
+                const sourceBlocks = Array.isArray(dec.content)
+                  ? dec.content
+                  : Array.isArray(resObj.content)
+                    ? resObj.content
+                    : undefined;
+                if (
+                  sourceBlocks &&
+                  sourceBlocks.length > 0 &&
+                  sourceBlocks.every(
+                    (b) =>
+                      b &&
+                      typeof b === 'object' &&
+                      (b as Record<string, unknown>).type === 'text' &&
+                      typeof (b as Record<string, unknown>).text === 'string'
+                  )
+                ) {
+                  const limitLines = SHELL_TOOLS_RE.test(toolName)
+                    ? maxLines
+                    : Math.max(maxLines * 2, 140);
+                  let changed = false;
+                  const compactedBlocks = sourceBlocks.map((b) => {
+                    const block = b as { type: 'text'; text: string };
+                    const lines = block.text.split(/\r?\n/).length;
+                    if (lines > limitLines) {
+                      changed = true;
+                      return {
+                        type: 'text',
+                        text: flashBooster.compactToolOutput(toolName, block.text, limitLines),
+                      };
+                    }
+                    return block;
+                  });
+                  if (changed) {
+                    return {
+                      ...dec,
+                      kind: 'accept',
+                      content: compactedBlocks,
+                    };
+                  }
+                }
+              }
+            }
+          } catch {
+            // 裁切异常时原样放行 downstream
+          }
           return downstream;
         }
         return result;
@@ -724,6 +914,7 @@ export function apply(ctx: CordisLikeContext, config: EvoRootConfig = {}): Dispo
 
     return () => {
       offSessionEvent();
+      offPreExecute();
       offPostExecute();
       offPreStep();
       unsubscribeCoach();
