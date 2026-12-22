@@ -443,12 +443,20 @@ export interface ExecutionPlanDocument {
     createdAt: string;
     updatedAt: string;
 }
+export interface VerificationReport {
+    passed: boolean;
+    verdict: 'pass' | 'needs_fix' | 'skipped';
+    summary: string;
+    missingItems: string[];
+    fixInstructions: string[];
+}
 export interface PromptCoachRequest {
     draft: string;
-    mode: 'clarify' | 'rewrite' | 'plan' | 'review';
+    mode: 'clarify' | 'rewrite' | 'plan' | 'review' | 'verify';
     model?: string;
     projectId?: string;
     errorContext?: string;
+    resultSummary?: string;
     answers?: Array<{
         question: string;
         answer: string;
@@ -461,7 +469,7 @@ export interface PromptCoachConfig {
     updatedAt: string;
 }
 export interface PromptCoachResult {
-    mode: 'clarify' | 'rewrite' | 'plan' | 'review';
+    mode: 'clarify' | 'rewrite' | 'plan' | 'review' | 'verify';
     model: string;
     enabled: boolean;
     refused?: boolean;
@@ -473,6 +481,7 @@ export interface PromptCoachResult {
     refinedPrompt: string;
     checklist: string[];
     plan?: ExecutionPlanDocument;
+    verification?: VerificationReport;
     usedMemory: boolean;
     redactedFields: number;
     fallbackOffline: boolean;

@@ -211,7 +211,7 @@ function renderDashboardHtml() {
           <div class="dsh-evo-role-top" style="align-items:center;flex-wrap:wrap;gap:12px;">
             <div style="min-width:220px;flex:1;">
               <div class="dsh-evo-role-name">随身辅助大脑（平时对话自动生效）</div>
-              <div class="dsh-evo-role-desc">打开后，平时聊天自动支持「理清模糊需求 + 强脑出施工清单让弱脑照着干」；关掉即卸载工具（0 花费）</div>
+              <div class="dsh-evo-role-desc">打开后，平时聊天自动覆盖「理清需求 → 强脑出清单 → 报错纠偏 → 交作业验收」全流程；关掉即卸载工具（0 花费）</div>
             </div>
             <div style="min-width:220px;flex:1;">
               <div class="dsh-evo-role-desc" style="margin-bottom:4px;">主选辅助大脑路由组</div>
@@ -336,6 +336,7 @@ function renderDashboardHtml() {
               <button id="coachClarifyBtn" class="dsh-evo-btn" onclick="runCoach('clarify')">① 先问我几个选择题</button>
               <button id="coachRewriteBtn" class="dsh-evo-btn" onclick="runCoach('rewrite')">② 直接生成专业提示词</button>
               <button id="coachPlanBtn" class="dsh-evo-btn primary" onclick="runCoach('plan')">③ 强脑出施工清单（弱脑照着干）</button>
+              <button id="coachVerifyBtn" class="dsh-evo-btn" onclick="runCoach('verify')">④ 交作业验收（检查结果）</button>
               <span id="coachTip" class="dsh-evo-status-msg" role="status"></span>
             </div>
 
@@ -448,7 +449,7 @@ function renderDashboardHtml() {
           ? '开启后在平时对话中自动生效，不用切换本页；这里可随时试跑或微调。'
           : '已休息（工具已实时卸载，0 花费）。重新打开开关即可恢复对话内辅助。';
       }
-      ['coachClarifyBtn', 'coachRewriteBtn', 'coachPlanBtn'].forEach(id => {
+      ['coachClarifyBtn', 'coachRewriteBtn', 'coachPlanBtn', 'coachVerifyBtn'].forEach(id => {
         const b = document.getElementById(id);
         if (b) b.disabled = !coachEnabled;
       });
@@ -581,13 +582,17 @@ function renderDashboardHtml() {
       const b1 = document.getElementById('coachClarifyBtn');
       const b2 = document.getElementById('coachRewriteBtn');
       const b3 = document.getElementById('coachPlanBtn');
-      b1.disabled = true; b2.disabled = true; if (b3) b3.disabled = true;
-      flashCoachTip(mode === 'clarify' ? '正在帮你出选择题…' : mode === 'plan' ? '强脑正在拆分施工清单…' : '正在整理专业提示词…');
+      const b4 = document.getElementById('coachVerifyBtn');
+      b1.disabled = true; b2.disabled = true; if (b3) b3.disabled = true; if (b4) b4.disabled = true;
+      flashCoachTip(mode === 'clarify' ? '正在帮你出选择题…' : mode === 'plan' ? '强脑正在拆分施工清单…' : mode === 'verify' ? '正在做交作业验收…' : '正在整理专业提示词…');
       try {
+        const reqBody = mode === 'verify'
+          ? { draft: (coachActivePlan && coachActivePlan.goal) || draft, resultSummary: draft, mode, model, projectId }
+          : { draft, mode, model, projectId, answers };
         const res = await fetch('/api/prompt-coach', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ draft, mode, model, projectId, answers }),
+          body: JSON.stringify(reqBody),
         });
         if (!res.ok) {
           flashCoachTip('生成失败，请检查输入');
@@ -607,7 +612,10 @@ function renderDashboardHtml() {
         document.getElementById('coachOutput').value = data.refinedPrompt || '';
         const list = Array.isArray(data.checklist) ? data.checklist : [];
         document.getElementById('coachChecklist').innerHTML = list.map(i => '<li>'+esc(i)+'</li>').join('');
-        document.getElementById('coachMeta').textContent = (data.refused ? '⚠️ 辅助大脑拒答' : data.fallbackOffline ? '离线模板兜底' : ('已由 ' + data.model + ' 生成')) +
+        const vLabel = data.verification
+          ? (data.verification.verdict === 'pass' ? '✅ 验收通过' : data.verification.verdict === 'needs_fix' ? '❌ 验收打回，需补齐' : '⏭️ 已跳过验收')
+          : null;
+        document.getElementById('coachMeta').textContent = (vLabel || (data.refused ? '⚠️ 辅助大脑拒答' : data.fallbackOffline ? '离线模板兜底' : ('已由 ' + data.model + ' 生成'))) +
           (data.usedMemory ? ' · 已附带记忆本' : '');
         if (mode === 'clarify') {
           coachQuestions = Array.isArray(data.questions) ? data.questions : [];
@@ -618,9 +626,9 @@ function renderDashboardHtml() {
           coachActivePlan = data.plan;
           renderCoachPlan();
         }
-        flashCoachTip(data.refused ? '辅助大脑已跳过，交由当前对话模型自行判断' : data.fallbackOffline ? '网关暂不可用，已用本地模板兜底' : '已生成完毕，可一键复制');
+        flashCoachTip(vLabel || (data.refused ? '辅助大脑已跳过，交由当前对话模型自行判断' : data.fallbackOffline ? '网关暂不可用，已用本地模板兜底' : '已生成完毕，可一键复制'));
       } finally {
-        b1.disabled = !coachEnabled; b2.disabled = !coachEnabled; if (b3) b3.disabled = !coachEnabled;
+        b1.disabled = !coachEnabled; b2.disabled = !coachEnabled; if (b3) b3.disabled = !coachEnabled; if (b4) b4.disabled = !coachEnabled;
       }
     }
     async function copyCoachOutput() {

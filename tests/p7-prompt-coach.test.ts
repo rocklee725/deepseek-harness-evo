@@ -602,4 +602,170 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
     expect(bothRes.refinedPrompt).not.toContain('抱歉，我无法协助该请求');
     expect(bothRes.refinedPrompt).toContain('自行判断');
   });
+
+  it('10. 交作业验收（verify）打回缺漏项、通过后自动完成施工清单并收起上下文', async () => {
+    let callIdx = 0;
+    const verifyFetch: typeof fetch = async () => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    passed: false,
+                    summary: '还没跑 dry-run 验证',
+                    missingItems: ['缺少 --dry-run 实测输出'],
+                    fixInstructions: ['执行 node archive.mjs --dry-run 并确认输出正常'],
+                    checklist: ['补齐 dry-run 验证'],
+                  }),
+                },
+              },
+            ],
+            usage: { total_tokens: 75 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  passed: true,
+                  summary: '全部步骤已验证通过',
+                  missingItems: [],
+                  fixInstructions: [],
+                  checklist: ['原件已保留', 'dry-run 已通过'],
+                }),
+              },
+            },
+          ],
+          usage: { total_tokens: 65 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    runtime = createEvoRuntime(evoRoot);
+    const bridge = new MagpieTierBridge({}, { evoRoot, fetchImpl: verifyFetch });
+    const coach = new PromptCoach(evoRoot, { magpieBridge: bridge, notebook: runtime.notebook });
+    coach.saveActivePlan({
+      planId: 'plan-verify',
+      goal: '归档 PDF 发票',
+      model: 'group/t1',
+      steps: [
+        { id: 's1', title: '扫描目录', action: '列出 PDF', status: 'done' },
+        { id: 's2', title: '验收脚本', action: '运行 dry-run', status: 'pending' },
+      ],
+      verifyCommand: 'node archive.mjs --dry-run',
+      replanTriggers: ['连续 2 次报错'],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    const tools = new Map<string, any>();
+    const disposers: Disposer[] = [];
+    const mockCtx: CordisLikeContext = {
+      get: (k: string) => {
+        if (k === 'evoKernel') return { evoRoot, redactor: runtime!.redactor };
+        if (k === 'evoTrajectory') return runtime!.trajectory;
+        if (k === 'evoSkillLoop') return runtime!.skills;
+        if (k === 'evoMemory') return runtime!.memory;
+        if (k === 'evoTelemetry') return runtime!.telemetry;
+        if (k === 'evoFlashBooster') return runtime!.flashBooster;
+        if (k === 'evoVaccine') return runtime!.vaccine;
+        if (k === 'evoNotebook') return runtime!.notebook;
+        if (k === 'evoPromptCoach') return coach;
+        if (k === 'tools') {
+          return {
+            register(def: any) {
+              tools.set(def.name, def);
+              return () => tools.delete(def.name);
+            },
+          };
+        }
+        return undefined;
+      },
+      on: () => () => {},
+      effect: (cb) => {
+        const d = cb();
+        if (typeof d === 'function') disposers.push(d);
+        return () => {};
+      },
+    };
+
+    liveBridgePlugin.apply(mockCtx, { evoRoot });
+    const tool = tools.get('evo_helper_brain');
+
+    // 第 1 次验收打回
+    const failOut = await tool.execute({
+      draft: '归档 PDF 发票',
+      mode: 'verify',
+      resultSummary: '已写好脚本，还没运行测试',
+    });
+    expect(failOut.verifyVerdict).toBe('needs_fix');
+    expect(failOut.verifyPassed).toBe(false);
+    const failText = tool.output.render({ draft: '归档 PDF 发票' }, failOut)[0].text;
+    expect(failText).toContain('❌');
+    expect(failText).toContain('dry-run');
+    expect(coach.renderCompactActivePlan()).not.toBe('');
+
+    // 第 2 次验收通过 -> 自动全部标记完成并收起上下文施工单
+    const passOut = await tool.execute({
+      draft: '归档 PDF 发票',
+      mode: 'verify',
+      resultSummary: '已运行 node archive.mjs --dry-run，全部通过',
+    });
+    expect(passOut.verifyVerdict).toBe('pass');
+    expect(passOut.verifyPassed).toBe(true);
+    const passText = tool.output.render({ draft: '归档 PDF 发票' }, passOut)[0].text;
+    expect(passText).toContain('✅');
+    expect(coach.getActivePlan()?.steps.every((s) => s.status === 'done')).toBe(true);
+    expect(coach.renderCompactActivePlan()).toBe('');
+
+    for (const d of disposers) d();
+  });
+
+  it('11. verify 模式脱敏 resultSummary、拒答时 skipToSelf+skipped 且 UI 含「交作业验收」无 input/datalist', async () => {
+    let sentUserMsg = '';
+    const refuseVerifyFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      sentUserMsg = body.messages.find((m) => m.role === 'user')?.content ?? '';
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '抱歉，我无法协助验收该请求。' } }],
+          usage: { total_tokens: 22 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    runtime = createEvoRuntime(evoRoot);
+    const bridge = new MagpieTierBridge({}, { evoRoot, fetchImpl: refuseVerifyFetch });
+    const coach = new PromptCoach(evoRoot, { magpieBridge: bridge, notebook: runtime.notebook });
+    coach.updateConfig({ enabled: true, model: 'group/t0', fallbackModel: '' });
+
+    const res = await coach.assist({
+      draft: '核对逆向分析报告',
+      mode: 'verify',
+      resultSummary: '已完成分析，token api_key=sk-99887766554433221100',
+    });
+    expect(res.redactedFields).toBeGreaterThanOrEqual(1);
+    expect(sentUserMsg).not.toContain('sk-99887766554433221100');
+    expect(res.refused).toBe(true);
+    expect(res.skipToSelf).toBe(true);
+    expect(res.verification?.verdict).toBe('skipped');
+    expect(res.refinedPrompt).not.toContain('抱歉，我无法协助验收该请求');
+
+    const repoRoot = nodePath.resolve(import.meta.dirname, '..');
+    const clientCode = fs.readFileSync(nodePath.join(repoRoot, 'client.js'), 'utf8');
+    expect(clientCode).toContain('交作业验收');
+    expect(clientCode).not.toContain('"input"');
+    expect(clientCode).not.toContain('datalist');
+  });
 });

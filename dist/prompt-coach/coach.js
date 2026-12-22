@@ -397,7 +397,10 @@ export class PromptCoach {
         if (!rawDraft) {
             throw new Error('请先输入你的想法或需求草稿');
         }
-        const mode = req.mode === 'clarify' || req.mode === 'plan' || req.mode === 'review'
+        const mode = req.mode === 'clarify' ||
+            req.mode === 'plan' ||
+            req.mode === 'review' ||
+            req.mode === 'verify'
             ? req.mode
             : 'rewrite';
         const currentCfg = this.getConfig();
@@ -422,6 +425,11 @@ export class PromptCoach {
             : undefined;
         if (errorRedacted)
             redactedFields += errorRedacted.redactedFields;
+        const resultRedacted = req.resultSummary?.trim()
+            ? this.redactor.redactText(req.resultSummary.trim())
+            : undefined;
+        if (resultRedacted)
+            redactedFields += resultRedacted.redactedFields;
         const safeAnswers = [];
         for (const item of req.answers ?? []) {
             const q = this.redactor.redactText(String(item.question ?? '').trim());
@@ -436,17 +444,18 @@ export class PromptCoach {
             maxTokens: 450,
         });
         const usedMemory = memoryText.length > 0;
-        const existingPlan = mode === 'review' ? this.getActivePlan() : undefined;
+        const existingPlan = mode === 'review' || mode === 'verify' ? this.getActivePlan() : undefined;
         const existingPlanSummary = existingPlan ? this.renderCompactActivePlan(320) : '';
         const answersBlock = safeAnswers.length
             ? safeAnswers.map((a, idx) => `${idx + 1}. 问：${a.question}\n   答：${a.answer}`).join('\n')
             : '（无）';
         const userPrompt = [
-            `用户原始想法：\n${draftRedacted.value}`,
+            `用户原始想法/目标：\n${draftRedacted.value}`,
             usedMemory ? `\n已知用户与项目记忆：\n${memoryText}` : '',
             safeAnswers.length ? `\n用户已回答的选择：\n${answersBlock}` : '',
             existingPlanSummary ? `\n当前施工清单：\n${existingPlanSummary}` : '',
             errorRedacted ? `\n执行报错/卡壳现场：\n${errorRedacted.value.slice(0, 1200)}` : '',
+            resultRedacted ? `\n待验收的最终结果/检查输出：\n${resultRedacted.value.slice(0, 1800)}` : '',
         ]
             .filter(Boolean)
             .join('\n');
@@ -471,12 +480,18 @@ export class PromptCoach {
                         '{"refinedPrompt":"简明根因判断与下一步可执行纠偏指令","steps":[{"id":"s1","title":"可选修正后的剩余步骤","action":"具体动作","verifyHint":"检查点","status":"pending"}],"checklist":["验证点1"]}',
                         '如不需要改写清单，steps 可留空数组 []。',
                     ].join('\n')
-                    : [
-                        '你是面向非技术用户的提示词整理专家。请结合用户的想法、选择答案和已知记忆，合成一份清晰、省 Token、可直接发给 AI 执行的简体中文提示词。',
-                        '严格只输出一个 JSON 对象，格式为：',
-                        '{"refinedPrompt":"包含 目标 / 背景与约定 / 具体要求 / 验收标准 的完整提示词","checklist":["核对点1","核对点2"]}',
-                    ].join('\n');
-        const maxTokens = mode === 'plan' ? 900 : mode === 'review' ? 650 : 700;
+                    : mode === 'verify'
+                        ? [
+                            '你是「交作业验收官」。执行模型准备向用户交付最终结果，请严格核对目标、施工清单与待验收输出，抓出偷懒、漏项、答非所问或未验证的报错。',
+                            '严格只输出一个 JSON 对象，格式为：',
+                            '{"passed":true,"summary":"一句话验收结论","missingItems":["漏项或未验证点，通过时为空数组"],"fixInstructions":["需要执行模型补齐的具体指令，通过时为空数组"],"checklist":["验收确认点1"]}',
+                        ].join('\n')
+                        : [
+                            '你是面向非技术用户的提示词整理专家。请结合用户的想法、选择答案和已知记忆，合成一份清晰、省 Token、可直接发给 AI 执行的简体中文提示词。',
+                            '严格只输出一个 JSON 对象，格式为：',
+                            '{"refinedPrompt":"包含 目标 / 背景与约定 / 具体要求 / 验收标准 的完整提示词","checklist":["核对点1","核对点2"]}',
+                        ].join('\n');
+        const maxTokens = mode === 'plan' ? 900 : mode === 'review' || mode === 'verify' ? 650 : 700;
         const fallbackModel = (currentCfg.fallbackModel ?? '').trim();
         const canFallback = Boolean(fallbackModel) && fallbackModel !== targetModel;
         const tryModel = async (modelId) => {
@@ -581,6 +596,71 @@ export class PromptCoach {
                                 refinedPrompt,
                                 checklist: checklist.length ? checklist : ['验证报错是否已消除', '确认未破坏现有步骤'],
                                 ...(updatedPlan ? { plan: updatedPlan } : {}),
+                                usedMemory,
+                                redactedFields,
+                                fallbackOffline: false,
+                                ...(typeof reply.totalTokens === 'number' ? { totalTokens: reply.totalTokens } : {}),
+                            },
+                        };
+                    }
+                    if (mode === 'verify') {
+                        const rawSummary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
+                        if (typeof parsed.passed !== 'boolean' && rawSummary && detectModelRefusal(rawSummary)) {
+                            return {
+                                kind: 'refused',
+                                model: modelId,
+                                snippet: rawSummary.slice(0, 200),
+                                totalTokens: reply.totalTokens,
+                            };
+                        }
+                        const passed = parsed.passed === true;
+                        const missingItems = normalizeChecklist(parsed.missingItems);
+                        const fixInstructions = normalizeChecklist(parsed.fixInstructions);
+                        const summary = rawSummary || (passed ? '结果已对齐目标，可以向用户交付。' : '发现缺漏或未验证项，请补齐后再交付。');
+                        let updatedPlan = existingPlan;
+                        if (passed && existingPlan) {
+                            updatedPlan = this.saveActivePlan({
+                                ...existingPlan,
+                                steps: existingPlan.steps.map((s) => ({ ...s, status: 'done' })),
+                            });
+                        }
+                        const verification = {
+                            passed,
+                            verdict: passed ? 'pass' : 'needs_fix',
+                            summary,
+                            missingItems,
+                            fixInstructions,
+                        };
+                        const lines = [];
+                        if (passed) {
+                            lines.push(`✅ 验收通过：${summary}`);
+                        }
+                        else {
+                            lines.push(`❌ 验收未通过：${summary}`);
+                            if (missingItems.length > 0) {
+                                lines.push('', '待补齐项：', ...missingItems.map((m) => `- ${m}`));
+                            }
+                            if (fixInstructions.length > 0) {
+                                lines.push('', '补救指令：', ...fixInstructions.map((f) => `- ${f}`));
+                            }
+                        }
+                        const checklist = normalizeChecklist(parsed.checklist);
+                        return {
+                            kind: 'ok',
+                            result: {
+                                mode,
+                                model: modelId,
+                                enabled: true,
+                                refused: false,
+                                questions: [],
+                                refinedPrompt: lines.join('\n'),
+                                checklist: checklist.length
+                                    ? checklist
+                                    : passed
+                                        ? ['目标已达成', '可向用户交付']
+                                        : ['请先按补救指令修复后再重新验收'],
+                                ...(updatedPlan ? { plan: updatedPlan } : {}),
+                                verification,
                                 usedMemory,
                                 redactedFields,
                                 fallbackOffline: false,
@@ -704,6 +784,30 @@ export class PromptCoach {
                     fallbackOffline: true,
                 };
             }
+            if (mode === 'verify') {
+                const summary = '当前网关不可用，已跳过辅助大脑验收，请确认结果已实际运行通过后再交付。';
+                return {
+                    mode,
+                    model: targetModel,
+                    enabled: true,
+                    ...(refused ? { refused: true, refusedModel } : { refused: false }),
+                    ...(notice ? { notice } : {}),
+                    questions: [],
+                    refinedPrompt: `⏭️ ${summary}`,
+                    checklist: ['已跳过辅助大脑验收', '请确认无报错后再交付'],
+                    ...(existingPlan ? { plan: existingPlan } : {}),
+                    verification: {
+                        passed: true,
+                        verdict: 'skipped',
+                        summary,
+                        missingItems: [],
+                        fixInstructions: [],
+                    },
+                    usedMemory,
+                    redactedFields,
+                    fallbackOffline: true,
+                };
+            }
             return {
                 mode,
                 model: targetModel,
@@ -718,6 +822,33 @@ export class PromptCoach {
                 fallbackOffline: true,
             };
         };
+        const buildSkipRefusalResult = (model, refusedModel, notice, totalTokens) => ({
+            mode,
+            model,
+            enabled: true,
+            refused: true,
+            skipToSelf: true,
+            refusedModel,
+            notice,
+            questions: [],
+            refinedPrompt: `[已跳过辅助大脑] 请向用户简短说明「已跳过辅助大脑（${refusedModel}）」，然后直接由你（当前对话模型）自行判断并继续完成用户的原始请求。`,
+            checklist: ['辅助大脑已自动跳过', '由当前对话模型自行判断继续'],
+            ...(mode === 'verify'
+                ? {
+                    verification: {
+                        passed: true,
+                        verdict: 'skipped',
+                        summary: notice,
+                        missingItems: [],
+                        fixInstructions: [],
+                    },
+                }
+                : {}),
+            usedMemory,
+            redactedFields,
+            fallbackOffline: false,
+            ...(typeof totalTokens === 'number' ? { totalTokens } : {}),
+        });
         const primary = await tryModel(targetModel);
         if (primary.kind === 'ok') {
             return primary.result;
@@ -736,80 +867,21 @@ export class PromptCoach {
             if (primaryRefused && backup.kind === 'refused') {
                 const refusedModel = `${targetModel} → ${fallbackModel}`;
                 const notice = `⚠️ 辅助大脑（${targetModel}）与备用组（${fallbackModel}）均拒绝了本次整理，已自动跳过，交由当前对话模型自行判断处理。`;
-                return {
-                    mode,
-                    model: fallbackModel,
-                    enabled: true,
-                    refused: true,
-                    skipToSelf: true,
-                    refusedModel,
-                    notice,
-                    questions: [],
-                    refinedPrompt: `[已跳过辅助大脑] 请向用户简短说明「已跳过辅助大脑（${refusedModel}）」，然后直接由你（当前对话模型）自行判断并继续完成用户的原始请求。`,
-                    checklist: ['辅助大脑已自动跳过', '由当前对话模型自行判断继续'],
-                    usedMemory,
-                    redactedFields,
-                    fallbackOffline: false,
-                    ...(typeof backup.totalTokens === 'number' ? { totalTokens: backup.totalTokens } : {}),
-                };
+                return buildSkipRefusalResult(fallbackModel, refusedModel, notice, backup.totalTokens);
             }
             if (primaryRefused && backup.kind === 'error') {
                 const notice = `⚠️ 主选辅助大脑（${targetModel}）拒绝了本次整理，且备用组（${fallbackModel}）暂不可用，已自动跳过，交由当前对话模型自行判断处理。`;
-                return {
-                    mode,
-                    model: targetModel,
-                    enabled: true,
-                    refused: true,
-                    skipToSelf: true,
-                    refusedModel: targetModel,
-                    notice,
-                    questions: [],
-                    refinedPrompt: `[已跳过辅助大脑] 请向用户简短说明「已跳过辅助大脑（${targetModel}）」，然后直接由你（当前对话模型）自行判断并继续完成用户的原始请求。`,
-                    checklist: ['辅助大脑已自动跳过', '由当前对话模型自行判断继续'],
-                    usedMemory,
-                    redactedFields,
-                    fallbackOffline: false,
-                };
+                return buildSkipRefusalResult(targetModel, targetModel, notice);
             }
             if (!primaryRefused && backup.kind === 'refused') {
                 const notice = `⚠️ 主选辅助大脑（${targetModel}）调用失败且备用组（${fallbackModel}）拒答，已自动跳过，交由当前对话模型自行判断处理。`;
-                return {
-                    mode,
-                    model: fallbackModel,
-                    enabled: true,
-                    refused: true,
-                    skipToSelf: true,
-                    refusedModel: fallbackModel,
-                    notice,
-                    questions: [],
-                    refinedPrompt: `[已跳过辅助大脑] 请向用户简短说明「已跳过辅助大脑（${fallbackModel}）」，然后直接由你（当前对话模型）自行判断并继续完成用户的原始请求。`,
-                    checklist: ['辅助大脑已自动跳过', '由当前对话模型自行判断继续'],
-                    usedMemory,
-                    redactedFields,
-                    fallbackOffline: false,
-                    ...(typeof backup.totalTokens === 'number' ? { totalTokens: backup.totalTokens } : {}),
-                };
+                return buildSkipRefusalResult(fallbackModel, fallbackModel, notice, backup.totalTokens);
             }
             return buildOfflineResult(`⚠️ 主选辅助大脑（${targetModel}）与备用组（${fallbackModel}）均暂不可用，已使用本地模板兜底。`, false);
         }
         if (primaryRefused) {
             const notice = `⚠️ 辅助大脑（${targetModel}）拒绝了本次整理，已自动跳过，交由当前对话模型自行判断处理。`;
-            return {
-                mode,
-                model: targetModel,
-                enabled: true,
-                refused: true,
-                skipToSelf: true,
-                refusedModel: targetModel,
-                notice,
-                questions: [],
-                refinedPrompt: `[已跳过辅助大脑] 请向用户简短说明「已跳过辅助大脑（${targetModel}）」，然后直接由你（当前对话模型）自行判断并继续完成用户的原始请求。`,
-                checklist: ['辅助大脑已自动跳过', '由当前对话模型自行判断继续'],
-                usedMemory,
-                redactedFields,
-                fallbackOffline: false,
-                ...(typeof primary.totalTokens === 'number' ? { totalTokens: primary.totalTokens } : {}),
-            };
+            return buildSkipRefusalResult(targetModel, targetModel, notice, primary.totalTokens);
         }
         return buildOfflineResult();
     }

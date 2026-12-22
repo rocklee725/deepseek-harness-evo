@@ -225,19 +225,19 @@ function buildHelperBrainToolDef(
   return {
     name: 'evo_helper_brain',
     description:
-      '随身辅助大脑（一脑三用：由用户在「进化中心」选择开关与 Magpie 路由组）。clarify=模糊需求出选择题；rewrite=整理专业提示词；plan=复杂多步任务先让强脑出施工清单并钉进上下文，再由当前省钱模型照单施工；review=执行报错卡壳时带 errorContext 让强脑复审纠偏。',
+      '随身辅助大脑（规划/救场/验收闭环：由用户在「进化中心」选择开关与 Magpie 路由组）。clarify=模糊需求出选择题；rewrite=整理专业提示词；plan=复杂多步任务先让强脑出施工清单；review=报错卡壳带 errorContext 让强脑复审纠偏；verify=完工交付前带 resultSummary 做交作业验收，未通过先修完再交付。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         draft: {
           type: 'string',
-          description: '用户的原始大白话想法、任务目标或复审说明',
+          description: '用户的原始大白话想法、任务目标或复审/验收说明',
         },
         mode: {
           type: 'string',
-          enum: ['clarify', 'rewrite', 'plan', 'review'],
-          description: 'clarify=出选择题（默认）；rewrite=整理提示词；plan=强脑出分步施工清单；review=报错卡壳回呼强脑纠偏',
+          enum: ['clarify', 'rewrite', 'plan', 'review', 'verify'],
+          description: 'clarify=出选择题（默认）；rewrite=整理提示词；plan=强脑出施工清单；review=报错纠偏；verify=交作业验收',
         },
         projectId: {
           type: 'string',
@@ -246,6 +246,10 @@ function buildHelperBrainToolDef(
         errorContext: {
           type: 'string',
           description: '可选：review 模式下传入报错摘要或卡壳现场（会自动脱敏）',
+        },
+        resultSummary: {
+          type: 'string',
+          description: '可选：verify 模式下传入最终产物摘要或测试/运行输出（会自动脱敏）',
         },
       },
       required: ['draft'],
@@ -259,6 +263,8 @@ function buildHelperBrainToolDef(
           refused: { type: 'boolean' },
           skipToSelf: { type: 'boolean' },
           notice: { type: 'string' },
+          verifyVerdict: { type: 'string' },
+          verifyPassed: { type: 'boolean' },
           model: { type: 'string' },
           mode: { type: 'string' },
           refinedPrompt: { type: 'string' },
@@ -285,6 +291,8 @@ function buildHelperBrainToolDef(
           'refused',
           'skipToSelf',
           'notice',
+          'verifyVerdict',
+          'verifyPassed',
           'model',
           'mode',
           'refinedPrompt',
@@ -324,7 +332,13 @@ function buildHelperBrainToolDef(
         }
         if (typeof value.refinedPrompt === 'string' && value.refinedPrompt.trim()) {
           lines.push('');
-          lines.push(value.mode === 'review' ? '强脑纠偏指令：' : '整理后的任务提示词：');
+          if (value.mode === 'verify' && value.verifyVerdict === 'needs_fix') {
+            lines.push('❌ 交作业验收未通过（请先按下方指令补齐后再向用户交付）：');
+          } else if (value.mode === 'verify' && value.verifyVerdict === 'pass') {
+            lines.push('✅ 交作业验收通过：');
+          } else {
+            lines.push(value.mode === 'review' ? '强脑纠偏指令：' : '整理后的任务提示词：');
+          }
           lines.push(value.refinedPrompt.trim());
         }
         const checklist = Array.isArray(value.checklist)
@@ -350,12 +364,16 @@ function buildHelperBrainToolDef(
     timeoutMs: 30000,
     async execute(args: {
       draft: string;
-      mode?: 'clarify' | 'rewrite' | 'plan' | 'review';
+      mode?: 'clarify' | 'rewrite' | 'plan' | 'review' | 'verify';
       projectId?: string;
       errorContext?: string;
+      resultSummary?: string;
     }) {
       const mode =
-        args.mode === 'rewrite' || args.mode === 'plan' || args.mode === 'review'
+        args.mode === 'rewrite' ||
+        args.mode === 'plan' ||
+        args.mode === 'review' ||
+        args.mode === 'verify'
           ? args.mode
           : 'clarify';
       const res = await promptCoach.assist({
@@ -363,12 +381,15 @@ function buildHelperBrainToolDef(
         mode,
         projectId: args.projectId?.trim() || getActiveProjectId(),
         errorContext: args.errorContext,
+        resultSummary: args.resultSummary,
       });
       return {
         enabled: res.enabled,
         refused: Boolean(res.refused),
         skipToSelf: Boolean(res.skipToSelf),
         notice: res.notice ?? '',
+        verifyVerdict: res.verification?.verdict ?? '',
+        verifyPassed: Boolean(res.verification?.passed),
         model: res.model,
         mode: res.mode,
         refinedPrompt: res.refinedPrompt,
@@ -672,7 +693,7 @@ export function apply(ctx: CordisLikeContext, config: EvoRootConfig = {}): Dispo
           maxTokens: 960,
         });
         const coachHint = promptCoach.isEnabled()
-          ? '[随身辅助大脑已上岗 · 一脑三用] 需求模糊时调 `evo_helper_brain(mode="clarify")` 出选择题；多步复杂任务先调 `evo_helper_brain(mode="plan")` 让强脑出施工清单再由当前模型照单一步步干；连续报错或卡壳时带 `errorContext` 调 `evo_helper_brain(mode="review")` 让强脑复审纠偏。'
+          ? '[随身辅助大脑已上岗 · 规划/救场/验收闭环] 需求模糊→调 `evo_helper_brain(mode="clarify")`；多步复杂任务→先调 `mode="plan"` 出施工清单再按步干；报错卡壳→带 `errorContext` 调 `mode="review"`；完成复杂任务向用户交付前→带 `resultSummary` 调 `mode="verify"` 做交作业验收，未通过先修完再交付。'
           : '';
         const activePlanText = promptCoach.isEnabled()
           ? promptCoach.renderCompactActivePlan(180)

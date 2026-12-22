@@ -510,18 +510,27 @@ window.__ModuleLoader__.load({
               .map(function (q) { return { question: q.question, answer: coachAnswers[q.id] }; })
           : [];
         setCoachBusy(true);
-        flashCoachTip(mode === "clarify" ? "正在帮你出选择题…" : mode === "plan" ? "强脑正在拆分施工清单…" : "正在整理专业提示词…");
+        flashCoachTip(mode === "clarify" ? "正在帮你出选择题…" : mode === "plan" ? "强脑正在拆分施工清单…" : mode === "verify" ? "正在做交作业验收…" : "正在整理专业提示词…");
         try {
+          var reqBody = mode === "verify"
+            ? {
+                draft: (coachActivePlan && coachActivePlan.goal) || trimmed,
+                resultSummary: trimmed,
+                mode: mode,
+                model: coachModel,
+                projectId: coachProjectId,
+              }
+            : {
+                draft: trimmed,
+                mode: mode,
+                model: coachModel,
+                projectId: coachProjectId,
+                answers: picked,
+              };
           var res = await fetch(API_BASE + "/api/prompt-coach", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              draft: trimmed,
-              mode: mode,
-              model: coachModel,
-              projectId: coachProjectId,
-              answers: picked,
-            }),
+            body: JSON.stringify(reqBody),
           });
           if (!res.ok) {
             flashCoachTip("生成失败，请重试");
@@ -531,8 +540,11 @@ window.__ModuleLoader__.load({
           setCoachNotice(data.notice || "");
           setCoachOutput(data.refinedPrompt || "");
           setCoachChecklist(Array.isArray(data.checklist) ? data.checklist : []);
+          var vLabel = data.verification
+            ? (data.verification.verdict === "pass" ? "✅ 验收通过" : data.verification.verdict === "needs_fix" ? "❌ 验收打回，需补齐" : "⏭️ 已跳过验收")
+            : "";
           setCoachMeta(
-            (data.refused ? "⚠️ 辅助大脑拒答" : data.fallbackOffline ? "离线模板兜底" : "已由 " + data.model + " 生成") +
+            (vLabel || (data.refused ? "⚠️ 辅助大脑拒答" : data.fallbackOffline ? "离线模板兜底" : "已由 " + data.model + " 生成")) +
             (data.usedMemory ? " · 已附带记忆本" : "")
           );
           if (mode === "clarify") {
@@ -542,7 +554,7 @@ window.__ModuleLoader__.load({
           if (data.plan) {
             setCoachActivePlan(data.plan);
           }
-          flashCoachTip(data.refused ? "辅助大脑已跳过，交由当前对话模型自行判断" : data.fallbackOffline ? "网关暂不可用，已用本地模板兜底" : "已生成完毕，可一键复制");
+          flashCoachTip(vLabel || (data.refused ? "辅助大脑已跳过，交由当前对话模型自行判断" : data.fallbackOffline ? "网关暂不可用，已用本地模板兜底" : "已生成完毕，可一键复制"));
         } finally {
           setCoachBusy(false);
         }
@@ -785,7 +797,7 @@ window.__ModuleLoader__.load({
                   "div",
                   { style: { flex: 1, minWidth: "220px" } },
                   h("div", { className: "dsh-evo-role-name" }, "随身辅助大脑（平时对话自动生效）"),
-                  h("div", { className: "dsh-evo-role-desc" }, "打开后，平时聊天自动支持「理清模糊需求 + 强脑出施工清单让弱脑照着干」；关掉即卸载工具（0 花费）")
+                  h("div", { className: "dsh-evo-role-desc" }, "打开后，平时聊天自动覆盖「理清需求 → 强脑出清单 → 报错纠偏 → 交作业验收」全流程；关掉即卸载工具（0 花费）")
                 ),
                 h(
                   "div",
@@ -1156,6 +1168,7 @@ window.__ModuleLoader__.load({
                     h("button", { type: "button", className: "dsh-evo-btn", disabled: coachBusy || !coachEnabled, onClick: function () { runCoach("clarify", false); } }, "① 先问我几个选择题"),
                     h("button", { type: "button", className: "dsh-evo-btn", disabled: coachBusy || !coachEnabled, onClick: function () { runCoach("rewrite", false); } }, "② 直接生成专业提示词"),
                     h("button", { type: "button", className: "dsh-evo-btn primary", disabled: coachBusy || !coachEnabled, onClick: function () { runCoach("plan", false); } }, "③ 强脑出施工清单（弱脑照着干）"),
+                    h("button", { type: "button", className: "dsh-evo-btn", disabled: coachBusy || !coachEnabled, onClick: function () { runCoach("verify", false); } }, "④ 交作业验收（检查结果）"),
                     h("span", { className: "dsh-evo-tip", role: "status" }, coachTip)
                   ),
                   coachNotice
