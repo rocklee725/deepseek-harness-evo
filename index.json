@@ -65,12 +65,12 @@
       },
       "versions": [
         {
-          "version": "0.7.1",
-          "publishTimestamp": 1797925237,
+          "version": "0.8.0",
+          "publishTimestamp": 1797925743,
           "source": {
             "type": "git",
             "url": "https://github.com/rocklee725/deepseek-harness-evo",
-            "commit": "3139c29c323836ff2da249684a76713336440c82"
+            "commit": "52e958789ff858f7e0ce41b1dcccc49b3e852cca"
           },
           "engines": {
             "dsh": ">=0.2.1-rc.1"
