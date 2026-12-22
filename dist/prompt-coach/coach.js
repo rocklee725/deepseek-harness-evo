@@ -464,32 +464,34 @@ export class PromptCoach {
                 '你是面向非技术用户的需求梳理助手。请用大白话简体中文帮助用户把模糊想法问清楚。',
                 '严格只输出一个 JSON 对象，格式为：',
                 '{"questions":[{"id":"q1","question":"问题","options":["选项1","选项2","选项3"]}],"refinedPrompt":"按现有信息先拟的精简提示词","checklist":["验收点1","验收点2"]}',
-                '要求：最多给 3 个最关键的选择题，每个题目 3~4 个具体好选的选项，不要用专业术语。',
+                '要求：最多给 3 个最关键的选择题，每个题目 3~4 个具体好选的选项，不要用专业术语。refinedPrompt 精简在 200 字以内，选项简短直接，严禁废话。',
             ].join('\n')
             : mode === 'plan'
                 ? [
                     '你是「强脑规划师」，专门给便宜快速的执行模型（如 Flash / POJIA）出施工清单。',
                     '严格只输出一个 JSON 对象，格式为：',
                     '{"goal":"一句话目标","steps":[{"id":"s1","title":"2-6字短标题","action":"照着抄就能做对的具体动作","targetFiles":["可选路径"],"verifyHint":"本步检查方法"}],"verifyCommand":"最终验收命令或检查方式","replanTriggers":["何时停下来回呼强脑"],"refinedPrompt":"给执行模型照单施工的总指令","checklist":["核对点1"]}',
-                    '要求：拆出 3~6 个清晰、可执行、低风险的步骤，严禁废话。',
+                    '要求：只拆 3~5 个核心步骤；每步 action 控制在 1~2 句（≤60字），refinedPrompt 控制在 180 字以内，只写关键动作、路径和检查点，严禁客套话和长篇大论。',
                 ].join('\n')
                 : mode === 'review'
                     ? [
                         '你是「强脑复审官」。执行模型在按清单干活时报错或卡壳了，请用极精炼的简体中文给出纠偏指令和下一步动作。',
                         '严格只输出一个 JSON 对象，格式为：',
                         '{"refinedPrompt":"简明根因判断与下一步可执行纠偏指令","steps":[{"id":"s1","title":"可选修正后的剩余步骤","action":"具体动作","verifyHint":"检查点","status":"pending"}],"checklist":["验证点1"]}',
-                        '如不需要改写清单，steps 可留空数组 []。',
+                        '如不需要改写清单，steps 可留空数组 []。refinedPrompt 控制在 180 字以内，直指根因和 1~3 个具体动作，严禁废话。',
                     ].join('\n')
                     : mode === 'verify'
                         ? [
                             '你是「交作业验收官」。执行模型准备向用户交付最终结果，请严格核对目标、施工清单与待验收输出，抓出偷懒、漏项、答非所问或未验证的报错。',
                             '严格只输出一个 JSON 对象，格式为：',
                             '{"passed":true,"summary":"一句话验收结论","missingItems":["漏项或未验证点，通过时为空数组"],"fixInstructions":["需要执行模型补齐的具体指令，通过时为空数组"],"checklist":["验收确认点1"]}',
+                            '要求：summary 一句话（≤40字），missingItems 和 fixInstructions 每条 ≤30 字，直击要害。',
                         ].join('\n')
                         : [
                             '你是面向非技术用户的提示词整理专家。请结合用户的想法、选择答案和已知记忆，合成一份清晰、省 Token、可直接发给 AI 执行的简体中文提示词。',
                             '严格只输出一个 JSON 对象，格式为：',
                             '{"refinedPrompt":"包含 目标 / 背景与约定 / 具体要求 / 验收标准 的完整提示词","checklist":["核对点1","核对点2"]}',
+                            '要求：refinedPrompt 精简紧凑（≤280字），条理清晰不堆废话。',
                         ].join('\n');
         const maxTokens = mode === 'plan' ? 3200 : mode === 'review' || mode === 'verify' ? 2400 : 2200;
         const fallbackModel = (currentCfg.fallbackModel ?? '').trim();
@@ -501,6 +503,7 @@ export class PromptCoach {
                     systemPrompt,
                     userPrompt,
                     maxTokens,
+                    reasoningEffort: 'low',
                 });
                 let content = reply.content.trim();
                 if (!content && (reply.finishReason === 'length' || reply.reasoningTruncated)) {
@@ -509,6 +512,7 @@ export class PromptCoach {
                         systemPrompt,
                         userPrompt,
                         maxTokens: Math.max(maxTokens * 2, 5600),
+                        reasoningEffort: 'low',
                     });
                     content = reply.content.trim();
                 }

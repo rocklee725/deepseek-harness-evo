@@ -180,7 +180,7 @@ export class MagpieTierBridge {
                 messages.push({ role: 'system', content: input.systemPrompt });
             }
             messages.push({ role: 'user', content: input.userPrompt });
-            const res = await this.fetchImpl(`${this.config.gatewayBaseUrl}/chat/completions`, {
+            const doFetch = (includeReasoningEffort) => this.fetchImpl(`${this.config.gatewayBaseUrl}/chat/completions`, {
                 method: 'POST',
                 headers: this.buildHeaders(),
                 body: JSON.stringify({
@@ -188,9 +188,16 @@ export class MagpieTierBridge {
                     messages,
                     max_tokens: input.maxTokens ?? 256,
                     temperature: 0.1,
+                    ...(includeReasoningEffort && input.reasoningEffort
+                        ? { reasoning_effort: input.reasoningEffort }
+                        : {}),
                 }),
                 signal: controller.signal,
             });
+            let res = await doFetch(Boolean(input.reasoningEffort));
+            if (!res.ok && input.reasoningEffort && (res.status === 400 || res.status === 422)) {
+                res = await doFetch(false);
+            }
             if (!res.ok) {
                 let detail = '';
                 try {

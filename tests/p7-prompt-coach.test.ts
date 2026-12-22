@@ -839,4 +839,58 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
     expect(errRes.fallbackOffline).toBe(true);
     expect(errRes.notice).toContain('HTTP 502');
   });
+
+  it('13. 辅助大脑默认启用轻思考（reasoning_effort=low）与精简输出提示词，遇到 400 自动去参数重试兼容本地模型', async () => {
+    const seenBodies: Array<{ reasoning_effort?: string; system: string }> = [];
+    const compatFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        reasoning_effort?: string;
+        messages: Array<{ role: string; content: string }>;
+      };
+      const sys = body.messages.find((m) => m.role === 'system')?.content ?? '';
+      seenBodies.push({ reasoning_effort: body.reasoning_effort, system: sys });
+      if (body.reasoning_effort !== undefined) {
+        return new Response('unsupported parameter: reasoning_effort', { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  goal: '完成精简规划',
+                  steps: [
+                    { id: 's1', title: '检查文件', action: '读取目标配置', verifyHint: '路径正确' },
+                    { id: 's2', title: '最小修改', action: '应用改动', verifyHint: '无语法错误' },
+                    { id: 's3', title: '快速验收', action: '运行测试', verifyHint: '全部通过' },
+                  ],
+                  verifyCommand: 'npm test',
+                  replanTriggers: ['连续 2 次报错'],
+                  refinedPrompt: '按 3 步完成修改与验收',
+                  checklist: ['未改动无关文件'],
+                }),
+              },
+            },
+          ],
+          usage: { total_tokens: 420 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    runtime = createEvoRuntime(evoRoot);
+    const bridge = new MagpieTierBridge({}, { evoRoot, fetchImpl: compatFetch });
+    const coach = new PromptCoach(evoRoot, { magpieBridge: bridge, notebook: runtime.notebook });
+    coach.updateConfig({ enabled: true, model: 'group/locmodel', fallbackModel: '' });
+
+    const res = await coach.assist({ draft: '做个精简规划测试', mode: 'plan' });
+    expect(seenBodies.length).toBe(2);
+    expect(seenBodies[0]!.reasoning_effort).toBe('low');
+    expect(seenBodies[0]!.system).toContain('≤60字');
+    expect(seenBodies[0]!.system).toContain('180 字以内');
+    expect(seenBodies[1]!.reasoning_effort).toBeUndefined();
+    expect(res.fallbackOffline).toBe(false);
+    expect(res.plan?.steps.length).toBe(3);
+  });
 });
