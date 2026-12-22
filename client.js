@@ -264,6 +264,10 @@ window.__ModuleLoader__.load({
       var coachBusy = coachBusyTuple[0];
       var setCoachBusy = coachBusyTuple[1];
 
+      var coachActivePlanTuple = useState(null);
+      var coachActivePlan = coachActivePlanTuple[0];
+      var setCoachActivePlan = coachActivePlanTuple[1];
+
       var flashTip = useCallback(function (msg) {
         setTip(msg);
         setTimeout(function () {
@@ -328,6 +332,7 @@ window.__ModuleLoader__.load({
           if (Array.isArray(data.projects)) {
             setProjects(data.projects);
           }
+          setCoachActivePlan(data.activePlan || null);
         } catch (err) {
           setCoachTip("读取提示词助手配置失败");
         }
@@ -492,7 +497,7 @@ window.__ModuleLoader__.load({
               .map(function (q) { return { question: q.question, answer: coachAnswers[q.id] }; })
           : [];
         setCoachBusy(true);
-        flashCoachTip(mode === "clarify" ? "正在帮你出选择题…" : "正在整理专业提示词…");
+        flashCoachTip(mode === "clarify" ? "正在帮你出选择题…" : mode === "plan" ? "强脑正在拆分施工清单…" : "正在整理专业提示词…");
         try {
           var res = await fetch(API_BASE + "/api/prompt-coach", {
             method: "POST",
@@ -520,9 +525,32 @@ window.__ModuleLoader__.load({
             setCoachQuestions(Array.isArray(data.questions) ? data.questions : []);
             setCoachAnswers({});
           }
+          if (data.plan) {
+            setCoachActivePlan(data.plan);
+          }
           flashCoachTip(data.fallbackOffline ? "网关暂不可用，已用本地模板兜底" : "已生成完毕，可一键复制");
         } finally {
           setCoachBusy(false);
+        }
+      };
+
+      var togglePlanStep = async function (stepId, nextStatus) {
+        var res = await fetch(API_BASE + "/api/prompt-coach/plan/step", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ stepId: stepId, status: nextStatus }),
+        });
+        if (res.ok) {
+          var data = await res.json();
+          setCoachActivePlan(data.activePlan || null);
+        }
+      };
+
+      var clearCoachPlan = async function () {
+        var res = await fetch(API_BASE + "/api/prompt-coach/plan/clear", { method: "POST" });
+        if (res.ok) {
+          setCoachActivePlan(null);
+          flashCoachTip("已清空施工清单");
         }
       };
 
@@ -743,7 +771,7 @@ window.__ModuleLoader__.load({
                   "div",
                   { style: { flex: 1, minWidth: "220px" } },
                   h("div", { className: "dsh-evo-role-name" }, "随身辅助大脑（平时对话自动生效）"),
-                  h("div", { className: "dsh-evo-role-desc" }, "打开后，直接在普通聊天框说模糊想法就能自动协助；关掉即卸载工具（0 花费）")
+                  h("div", { className: "dsh-evo-role-desc" }, "打开后，平时聊天自动支持「理清模糊需求 + 强脑出施工清单让弱脑照着干」；关掉即卸载工具（0 花费）")
                 ),
                 h(
                   "div",
@@ -1071,9 +1099,66 @@ window.__ModuleLoader__.load({
                     "div",
                     { className: "dsh-evo-coach-bar" },
                     h("button", { type: "button", className: "dsh-evo-btn", disabled: coachBusy || !coachEnabled, onClick: function () { runCoach("clarify", false); } }, "① 先问我几个选择题"),
-                    h("button", { type: "button", className: "dsh-evo-btn primary", disabled: coachBusy || !coachEnabled, onClick: function () { runCoach("rewrite", false); } }, "② 直接生成专业提示词"),
+                    h("button", { type: "button", className: "dsh-evo-btn", disabled: coachBusy || !coachEnabled, onClick: function () { runCoach("rewrite", false); } }, "② 直接生成专业提示词"),
+                    h("button", { type: "button", className: "dsh-evo-btn primary", disabled: coachBusy || !coachEnabled, onClick: function () { runCoach("plan", false); } }, "③ 强脑出施工清单（弱脑照着干）"),
                     h("span", { className: "dsh-evo-tip", role: "status" }, coachTip)
                   ),
+                  coachActivePlan && Array.isArray(coachActivePlan.steps) && coachActivePlan.steps.length > 0
+                    ? h(
+                        "div",
+                        { className: "dsh-evo-mem-card" },
+                        h(
+                          "div",
+                          { className: "dsh-evo-mem-bar" },
+                          h(
+                            "div",
+                            null,
+                            h("div", { className: "dsh-evo-role-name" }, "当前强脑施工清单（自动钉进对话上下文）"),
+                            h(
+                              "div",
+                              { className: "dsh-evo-role-desc" },
+                              "来源：" + (coachActivePlan.model || "") + " · 进度 " +
+                              coachActivePlan.steps.filter(function (s) { return s.status === "done"; }).length +
+                              "/" + coachActivePlan.steps.length
+                            )
+                          ),
+                          h("button", { type: "button", className: "dsh-evo-btn reject", onClick: clearCoachPlan }, "清空清单")
+                        ),
+                        h("div", { className: "dsh-evo-role-desc" }, "目标：" + coachActivePlan.goal),
+                        h(
+                          "div",
+                          { className: "dsh-evo-coach-stack" },
+                          coachActivePlan.steps.map(function (s, idx) {
+                            var isDone = s.status === "done";
+                            return h(
+                              "div",
+                              { key: s.id, className: "dsh-evo-coach-q", style: { display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "10px" } },
+                              h(
+                                "div",
+                                { style: { flex: 1 } },
+                                h("div", { className: "dsh-evo-role-name" }, String(idx + 1) + ". " + s.title),
+                                h("div", { className: "dsh-evo-role-desc" }, s.action + (s.verifyHint ? "（检查：" + s.verifyHint + "）" : ""))
+                              ),
+                              h(
+                                "button",
+                                {
+                                  type: "button",
+                                  className: "dsh-evo-opt-btn" + (isDone ? " selected" : ""),
+                                  onClick: function () { togglePlanStep(s.id, isDone ? "pending" : "done"); },
+                                },
+                                isDone ? "✓ 已完成" : "○ 待做"
+                              )
+                            );
+                          })
+                        ),
+                        coachActivePlan.verifyCommand
+                          ? h("div", { className: "dsh-evo-role-desc" }, "最终验收：" + coachActivePlan.verifyCommand)
+                          : null,
+                        coachActivePlan.replanTriggers && coachActivePlan.replanTriggers.length > 0
+                          ? h("div", { className: "dsh-evo-role-desc" }, "回呼强脑条件：" + coachActivePlan.replanTriggers.join("；"))
+                          : null
+                      )
+                    : null,
                   coachQuestions.length > 0
                     ? h(
                         "div",

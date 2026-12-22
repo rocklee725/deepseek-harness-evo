@@ -525,11 +525,34 @@ export interface PromptCoachQuestion {
   options: string[];
 }
 
+export type ExecutionPlanStepStatus = 'pending' | 'in_progress' | 'done' | 'blocked';
+
+export interface ExecutionPlanStep {
+  id: string;
+  title: string;
+  action: string;
+  targetFiles?: string[];
+  verifyHint?: string;
+  status: ExecutionPlanStepStatus;
+}
+
+export interface ExecutionPlanDocument {
+  planId: string;
+  goal: string;
+  model: string;
+  steps: ExecutionPlanStep[];
+  verifyCommand?: string;
+  replanTriggers: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PromptCoachRequest {
   draft: string;
-  mode: 'clarify' | 'rewrite';
+  mode: 'clarify' | 'rewrite' | 'plan' | 'review';
   model?: string;
   projectId?: string;
+  errorContext?: string;
   answers?: Array<{ question: string; answer: string }>;
 }
 
@@ -540,12 +563,13 @@ export interface PromptCoachConfig {
 }
 
 export interface PromptCoachResult {
-  mode: 'clarify' | 'rewrite';
+  mode: 'clarify' | 'rewrite' | 'plan' | 'review';
   model: string;
   enabled: boolean;
   questions: PromptCoachQuestion[];
   refinedPrompt: string;
   checklist: string[];
+  plan?: ExecutionPlanDocument;
   usedMemory: boolean;
   redactedFields: number;
   fallbackOffline: boolean;

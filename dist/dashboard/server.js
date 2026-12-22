@@ -210,7 +210,7 @@ function renderDashboardHtml() {
           <div class="dsh-evo-role-top" style="align-items:center;flex-wrap:wrap;gap:12px;">
             <div style="min-width:220px;flex:1;">
               <div class="dsh-evo-role-name">随身辅助大脑（平时对话自动生效）</div>
-              <div class="dsh-evo-role-desc">打开后，直接在普通聊天框说模糊想法就能自动协助；关掉即卸载工具（0 花费）</div>
+              <div class="dsh-evo-role-desc">打开后，平时聊天自动支持「理清模糊需求 + 强脑出施工清单让弱脑照着干」；关掉即卸载工具（0 花费）</div>
             </div>
             <div style="min-width:220px;flex:1;">
               <select id="mdl-coach" class="dsh-evo-select" aria-label="随身辅助大脑路由组" onchange="saveCoachConfig({ model: this.value })"></select>
@@ -324,9 +324,12 @@ function renderDashboardHtml() {
 
             <div class="dsh-evo-coach-bar">
               <button id="coachClarifyBtn" class="dsh-evo-btn" onclick="runCoach('clarify')">① 先问我几个选择题</button>
-              <button id="coachRewriteBtn" class="dsh-evo-btn primary" onclick="runCoach('rewrite')">② 直接生成专业提示词</button>
+              <button id="coachRewriteBtn" class="dsh-evo-btn" onclick="runCoach('rewrite')">② 直接生成专业提示词</button>
+              <button id="coachPlanBtn" class="dsh-evo-btn primary" onclick="runCoach('plan')">③ 强脑出施工清单（弱脑照着干）</button>
               <span id="coachTip" class="dsh-evo-status-msg" role="status"></span>
             </div>
+
+            <div id="coachPlanWrap" class="dsh-evo-mem-card" hidden></div>
 
             <div id="coachQuestionsWrap" class="dsh-evo-coach-stack" hidden></div>
 
@@ -357,6 +360,7 @@ function renderDashboardHtml() {
     let coachAnswers = {};
     let coachEnabled = true;
     let coachModel = 'group/t2';
+    let coachActivePlan = null;
     const GROUP_LABELS = {
       'group/t2': 'group/t2 — T2 强力与免费（DeepSeek Flash 优先）',
       'group/t1': 'group/t1 — T1 一流（异构主力）',
@@ -422,10 +426,58 @@ function renderDashboardHtml() {
           ? '开启后在平时对话中自动生效，不用切换本页；这里可随时试跑或微调。'
           : '已休息（工具已实时卸载，0 花费）。重新打开开关即可恢复对话内辅助。';
       }
-      ['coachClarifyBtn', 'coachRewriteBtn'].forEach(id => {
+      ['coachClarifyBtn', 'coachRewriteBtn', 'coachPlanBtn'].forEach(id => {
         const b = document.getElementById(id);
         if (b) b.disabled = !coachEnabled;
       });
+    }
+    function renderCoachPlan() {
+      const wrap = document.getElementById('coachPlanWrap');
+      if (!wrap) return;
+      if (!coachActivePlan || !Array.isArray(coachActivePlan.steps) || !coachActivePlan.steps.length) {
+        wrap.hidden = true;
+        wrap.innerHTML = '';
+        return;
+      }
+      wrap.hidden = false;
+      const doneCount = coachActivePlan.steps.filter(s => s.status === 'done').length;
+      const rows = coachActivePlan.steps.map((s, idx) => {
+        const isDone = s.status === 'done';
+        return '<div class="dsh-evo-coach-q" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">' +
+          '<div style="flex:1;"><div class="dsh-evo-role-name">'+(idx+1)+'. '+esc(s.title)+'</div>' +
+          '<div class="dsh-evo-role-desc">'+esc(s.action)+(s.verifyHint ? '（检查：'+esc(s.verifyHint)+'）' : '')+'</div></div>' +
+          '<button type="button" class="dsh-evo-opt-btn'+(isDone ? ' selected' : '')+'" onclick="togglePlanStep(\\''+esc(s.id)+'\\', \\''+(isDone ? 'pending' : 'done')+'\\')">'+(isDone ? '✓ 已完成' : '○ 待做')+'</button>' +
+          '</div>';
+      }).join('');
+      const meta = '来源：'+esc(coachActivePlan.model || '')+' · 进度 '+doneCount+'/'+coachActivePlan.steps.length;
+      const verify = coachActivePlan.verifyCommand ? '<div class="dsh-evo-role-desc">最终验收：'+esc(coachActivePlan.verifyCommand)+'</div>' : '';
+      const triggers = (coachActivePlan.replanTriggers || []).length
+        ? '<div class="dsh-evo-role-desc">回呼强脑条件：'+esc(coachActivePlan.replanTriggers.join('；'))+'</div>'
+        : '';
+      wrap.innerHTML = '<div class="dsh-evo-mem-bar"><div><div class="dsh-evo-role-name">当前强脑施工清单（自动钉进对话上下文）</div><div class="dsh-evo-role-desc">'+meta+'</div></div>' +
+        '<button type="button" class="dsh-evo-btn reject" onclick="clearCoachPlan()">清空清单</button></div>' +
+        '<div class="dsh-evo-role-desc">目标：'+esc(coachActivePlan.goal)+'</div>' +
+        '<div class="dsh-evo-coach-stack">'+rows+'</div>' + verify + triggers;
+    }
+    async function togglePlanStep(stepId, nextStatus) {
+      const res = await fetch('/api/prompt-coach/plan/step', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stepId, status: nextStatus }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        coachActivePlan = data.activePlan || null;
+        renderCoachPlan();
+      }
+    }
+    async function clearCoachPlan() {
+      const res = await fetch('/api/prompt-coach/plan/clear', { method: 'POST' });
+      if (res.ok) {
+        coachActivePlan = null;
+        renderCoachPlan();
+        flashCoachTip('已清空施工清单');
+      }
     }
     async function loadCoachMeta() {
       const res = await fetch('/api/prompt-coach');
@@ -433,7 +485,9 @@ function renderDashboardHtml() {
       const data = await res.json();
       coachEnabled = data.enabled !== false;
       if (data.model) coachModel = data.model;
+      coachActivePlan = data.activePlan || null;
       renderCoachControls(data.availableModels || currentGroups || []);
+      renderCoachPlan();
       const projects = Array.isArray(data.projects) ? data.projects : [];
       const pSel = document.getElementById('coachProjSelect');
       if (pSel) {
@@ -498,8 +552,9 @@ function renderDashboardHtml() {
         : [];
       const b1 = document.getElementById('coachClarifyBtn');
       const b2 = document.getElementById('coachRewriteBtn');
-      b1.disabled = true; b2.disabled = true;
-      flashCoachTip(mode === 'clarify' ? '正在帮你出选择题…' : '正在整理专业提示词…');
+      const b3 = document.getElementById('coachPlanBtn');
+      b1.disabled = true; b2.disabled = true; if (b3) b3.disabled = true;
+      flashCoachTip(mode === 'clarify' ? '正在帮你出选择题…' : mode === 'plan' ? '强脑正在拆分施工清单…' : '正在整理专业提示词…');
       try {
         const res = await fetch('/api/prompt-coach', {
           method: 'POST',
@@ -521,9 +576,13 @@ function renderDashboardHtml() {
           coachAnswers = {};
           renderCoachQuestions();
         }
+        if (data.plan) {
+          coachActivePlan = data.plan;
+          renderCoachPlan();
+        }
         flashCoachTip(data.fallbackOffline ? '网关暂不可用，已用本地模板兜底' : '已生成完毕，可一键复制');
       } finally {
-        b1.disabled = false; b2.disabled = false;
+        b1.disabled = !coachEnabled; b2.disabled = !coachEnabled; if (b3) b3.disabled = !coachEnabled;
       }
     }
     async function copyCoachOutput() {
@@ -954,11 +1013,43 @@ export class EvolutionDashboardServer {
                             availableModels: models,
                             gatewayReachable,
                             projects: this.notebook.listProjects(),
+                            activePlan: this.promptCoach.getActivePlan() ?? null,
                         });
                     })
                         .catch((e) => {
                         this.sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
                     });
+                    return;
+                }
+                if (method === 'POST' && url.pathname === '/api/prompt-coach/plan/step') {
+                    let body = '';
+                    req.on('data', (chunk) => {
+                        body += String(chunk);
+                    });
+                    req.on('end', () => {
+                        try {
+                            const parsed = JSON.parse(body || '{}');
+                            if (!parsed.stepId || !parsed.status) {
+                                this.sendJson(res, 400, { error: 'stepId 和 status 不能为空' });
+                                return;
+                            }
+                            const allowed = ['pending', 'in_progress', 'done', 'blocked'];
+                            if (!allowed.includes(parsed.status)) {
+                                this.sendJson(res, 400, { error: '非法步骤状态' });
+                                return;
+                            }
+                            const activePlan = this.promptCoach.updateStepStatus(parsed.stepId, parsed.status);
+                            this.sendJson(res, 200, { activePlan });
+                        }
+                        catch (e) {
+                            this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+                        }
+                    });
+                    return;
+                }
+                if (method === 'POST' && url.pathname === '/api/prompt-coach/plan/clear') {
+                    this.promptCoach.clearActivePlan();
+                    this.sendJson(res, 200, { activePlan: null });
                     return;
                 }
                 if (method === 'POST' && url.pathname === '/api/prompt-coach/config') {

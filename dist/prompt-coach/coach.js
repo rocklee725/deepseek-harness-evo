@@ -7,9 +7,11 @@
  *   2) rewrite：直接把大白话草稿（含选择题答案与记忆本约定）合成可执行的专业提示词
  * - 网关离线或返回异常时自动降级为本地模板，绝不报错中断
  */
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { SecretRedactor } from '../kernel/redact.js';
+import { estimateTokens, } from '../types.js';
 const coachSubscribers = new Map();
 function notifyCoachSubscribers(rootKey, cfg) {
     const subs = coachSubscribers.get(rootKey);
@@ -73,6 +75,105 @@ function normalizeChecklist(raw) {
         .filter(Boolean)
         .slice(0, 6);
 }
+function normalizePlanSteps(raw) {
+    if (!Array.isArray(raw))
+        return [];
+    const out = [];
+    for (let i = 0; i < raw.length && out.length < 8; i++) {
+        const item = raw[i];
+        if (!item || typeof item !== 'object')
+            continue;
+        const rec = item;
+        const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+        const action = typeof rec.action === 'string' ? rec.action.trim() : '';
+        if (!title && !action)
+            continue;
+        const rawStatus = rec.status;
+        const status = rawStatus === 'in_progress' || rawStatus === 'done' || rawStatus === 'blocked'
+            ? rawStatus
+            : 'pending';
+        const targetFiles = Array.isArray(rec.targetFiles)
+            ? rec.targetFiles.map((f) => String(f ?? '').trim()).filter(Boolean).slice(0, 8)
+            : undefined;
+        out.push({
+            id: typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `s${out.length + 1}`,
+            title: title || action.slice(0, 20),
+            action: action || title,
+            ...(targetFiles && targetFiles.length > 0 ? { targetFiles } : {}),
+            ...(typeof rec.verifyHint === 'string' && rec.verifyHint.trim()
+                ? { verifyHint: rec.verifyHint.trim() }
+                : {}),
+            status,
+        });
+    }
+    return out;
+}
+function truncateToTokenBudget(text, maxTokens) {
+    if (estimateTokens(text) <= maxTokens)
+        return text;
+    let low = 0;
+    let high = text.length;
+    while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        if (estimateTokens(text.slice(0, mid)) <= maxTokens) {
+            low = mid;
+        }
+        else {
+            high = mid - 1;
+        }
+    }
+    return text.slice(0, Math.max(0, low - 1)) + '…';
+}
+function buildOfflinePlan(draft, model) {
+    const now = new Date().toISOString();
+    return {
+        planId: `plan-${crypto.randomUUID().slice(0, 8)}`,
+        goal: draft.slice(0, 120),
+        model,
+        steps: [
+            {
+                id: 's1',
+                title: '摸底现状',
+                action: '先查看与目标相关的现有文件、配置和约束，不要盲目修改。',
+                verifyHint: '明确要改哪些文件、有哪些不能碰。',
+                status: 'pending',
+            },
+            {
+                id: 's2',
+                title: '按最小范围执行改动',
+                action: `围绕目标「${draft.slice(0, 80)}」分步实施最小必要改动，保留备份或可回滚路径。`,
+                verifyHint: '每完成一步检查 syntax/运行状态是否正常。',
+                status: 'pending',
+            },
+            {
+                id: 's3',
+                title: '运行验证并汇报结果',
+                action: '实际运行检查或测试验证改动生效，再用大白话总结改动点与下一步操作。',
+                verifyHint: '确认无报错、结果符合目标。',
+                status: 'pending',
+            },
+        ],
+        verifyCommand: '实际运行相关测试/启动检查，确认无报错',
+        replanTriggers: ['连续 2 次同类报错', '发现缺少前置条件或假设不成立', '需要改写计划未提及的重要文件'],
+        createdAt: now,
+        updatedAt: now,
+    };
+}
+function formatPlanAsPrompt(plan) {
+    const lines = [`## 施工目标\n${plan.goal}`, '', '## 分步施工清单（照单一步步执行）'];
+    plan.steps.forEach((s, idx) => {
+        const files = s.targetFiles?.length ? `（涉及：${s.targetFiles.join(', ')}）` : '';
+        const verify = s.verifyHint ? `；本步检查：${s.verifyHint}` : '';
+        lines.push(`${idx + 1}. **${s.title}**${files}：${s.action}${verify}`);
+    });
+    if (plan.verifyCommand) {
+        lines.push('', `## 最终验收\n${plan.verifyCommand}`);
+    }
+    if (plan.replanTriggers.length > 0) {
+        lines.push('', `## 必须停下来回呼强脑的情况\n${plan.replanTriggers.map((t) => `- ${t}`).join('\n')}`);
+    }
+    return lines.join('\n');
+}
 function buildOfflineQuestions(draft) {
     const short = draft.slice(0, 24);
     return [
@@ -116,6 +217,7 @@ function buildOfflinePrompt(draft, answers, memoryText) {
 export class PromptCoach {
     rootKey;
     configPath;
+    activePlanPath;
     magpieBridge;
     notebook;
     redactor;
@@ -140,12 +242,85 @@ export class PromptCoach {
     constructor(evoRoot, opts) {
         this.rootKey = nodePath.resolve(evoRoot);
         const lineageDir = nodePath.join(evoRoot, 'lineage');
+        const stateDir = nodePath.join(evoRoot, 'state');
         fs.mkdirSync(lineageDir, { recursive: true });
+        fs.mkdirSync(stateDir, { recursive: true });
         this.configPath = nodePath.join(lineageDir, 'prompt-coach.json');
+        this.activePlanPath = nodePath.join(stateDir, 'active-plan.json');
         this.magpieBridge = opts.magpieBridge;
         this.notebook = opts.notebook;
         this.redactor = opts.redactor ?? new SecretRedactor();
         this.config = this.loadConfig();
+    }
+    getActivePlan() {
+        if (!fs.existsSync(this.activePlanPath))
+            return undefined;
+        try {
+            const raw = JSON.parse(fs.readFileSync(this.activePlanPath, 'utf8'));
+            if (!raw || typeof raw.goal !== 'string' || !Array.isArray(raw.steps))
+                return undefined;
+            return {
+                planId: typeof raw.planId === 'string' ? raw.planId : `plan-${crypto.randomUUID().slice(0, 8)}`,
+                goal: raw.goal,
+                model: typeof raw.model === 'string' ? raw.model : this.getSelectedModel(),
+                steps: normalizePlanSteps(raw.steps),
+                ...(typeof raw.verifyCommand === 'string' && raw.verifyCommand.trim()
+                    ? { verifyCommand: raw.verifyCommand.trim() }
+                    : {}),
+                replanTriggers: Array.isArray(raw.replanTriggers)
+                    ? raw.replanTriggers.map((x) => String(x)).filter(Boolean)
+                    : [],
+                createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
+                updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+            };
+        }
+        catch {
+            return undefined;
+        }
+    }
+    saveActivePlan(plan) {
+        const normalized = {
+            ...plan,
+            updatedAt: new Date().toISOString(),
+        };
+        fs.mkdirSync(nodePath.dirname(this.activePlanPath), { recursive: true });
+        fs.writeFileSync(this.activePlanPath, JSON.stringify(normalized, null, 2), 'utf8');
+        return normalized;
+    }
+    updateStepStatus(stepId, status) {
+        const plan = this.getActivePlan();
+        if (!plan) {
+            throw new Error('当前没有进行中的施工清单');
+        }
+        const target = plan.steps.find((s) => s.id === stepId);
+        if (!target) {
+            throw new Error(`未找到施工步骤: ${stepId}`);
+        }
+        target.status = status;
+        return this.saveActivePlan(plan);
+    }
+    clearActivePlan() {
+        if (fs.existsSync(this.activePlanPath)) {
+            fs.rmSync(this.activePlanPath, { force: true });
+        }
+    }
+    renderCompactActivePlan(maxTokens = 180) {
+        const plan = this.getActivePlan();
+        if (!plan || plan.steps.length === 0)
+            return '';
+        if (plan.steps.every((s) => s.status === 'done'))
+            return '';
+        const mark = (s) => s === 'done' ? '✓' : s === 'in_progress' ? '→' : s === 'blocked' ? '!' : ' ';
+        const stepsInline = plan.steps
+            .map((s, idx) => `${idx + 1}.[${mark(s.status)}] ${s.title}`)
+            .join(' | ');
+        const parts = [
+            `[强脑施工单] 目标=${plan.goal}`,
+            stepsInline,
+            ...(plan.verifyCommand ? [`验收=${plan.verifyCommand}`] : []),
+            ...(plan.replanTriggers.length > 0 ? [`回呼条件=${plan.replanTriggers.join('/')}`] : []),
+        ];
+        return truncateToTokenBudget(parts.join(' | '), maxTokens);
     }
     loadConfig() {
         const fallbackModel = this.magpieBridge.getRoster().dailyWorker.model;
@@ -205,7 +380,9 @@ export class PromptCoach {
         if (!rawDraft) {
             throw new Error('请先输入你的想法或需求草稿');
         }
-        const mode = req.mode === 'clarify' ? 'clarify' : 'rewrite';
+        const mode = req.mode === 'clarify' || req.mode === 'plan' || req.mode === 'review'
+            ? req.mode
+            : 'rewrite';
         const currentCfg = this.getConfig();
         if (!currentCfg.enabled) {
             return {
@@ -223,6 +400,11 @@ export class PromptCoach {
         const targetModel = req.model?.trim() ? this.setSelectedModel(req.model) : currentCfg.model;
         const draftRedacted = this.redactor.redactText(rawDraft);
         let redactedFields = draftRedacted.redactedFields;
+        const errorRedacted = req.errorContext?.trim()
+            ? this.redactor.redactText(req.errorContext.trim())
+            : undefined;
+        if (errorRedacted)
+            redactedFields += errorRedacted.redactedFields;
         const safeAnswers = [];
         for (const item of req.answers ?? []) {
             const q = this.redactor.redactText(String(item.question ?? '').trim());
@@ -237,6 +419,8 @@ export class PromptCoach {
             maxTokens: 450,
         });
         const usedMemory = memoryText.length > 0;
+        const existingPlan = mode === 'review' ? this.getActivePlan() : undefined;
+        const existingPlanSummary = existingPlan ? this.renderCompactActivePlan(320) : '';
         const answersBlock = safeAnswers.length
             ? safeAnswers.map((a, idx) => `${idx + 1}. 问：${a.question}\n   答：${a.answer}`).join('\n')
             : '（无）';
@@ -244,6 +428,8 @@ export class PromptCoach {
             `用户原始想法：\n${draftRedacted.value}`,
             usedMemory ? `\n已知用户与项目记忆：\n${memoryText}` : '',
             safeAnswers.length ? `\n用户已回答的选择：\n${answersBlock}` : '',
+            existingPlanSummary ? `\n当前施工清单：\n${existingPlanSummary}` : '',
+            errorRedacted ? `\n执行报错/卡壳现场：\n${errorRedacted.value.slice(0, 1200)}` : '',
         ]
             .filter(Boolean)
             .join('\n');
@@ -254,17 +440,32 @@ export class PromptCoach {
                 '{"questions":[{"id":"q1","question":"问题","options":["选项1","选项2","选项3"]}],"refinedPrompt":"按现有信息先拟的精简提示词","checklist":["验收点1","验收点2"]}',
                 '要求：最多给 3 个最关键的选择题，每个题目 3~4 个具体好选的选项，不要用专业术语。',
             ].join('\n')
-            : [
-                '你是面向非技术用户的提示词整理专家。请结合用户的想法、选择答案和已知记忆，合成一份清晰、省 Token、可直接发给 AI 执行的简体中文提示词。',
-                '严格只输出一个 JSON 对象，格式为：',
-                '{"refinedPrompt":"包含 目标 / 背景与约定 / 具体要求 / 验收标准 的完整提示词","checklist":["核对点1","核对点2"]}',
-            ].join('\n');
+            : mode === 'plan'
+                ? [
+                    '你是「强脑规划师」，专门给便宜快速的执行模型（如 Flash / POJIA）出施工清单。',
+                    '严格只输出一个 JSON 对象，格式为：',
+                    '{"goal":"一句话目标","steps":[{"id":"s1","title":"2-6字短标题","action":"照着抄就能做对的具体动作","targetFiles":["可选路径"],"verifyHint":"本步检查方法"}],"verifyCommand":"最终验收命令或检查方式","replanTriggers":["何时停下来回呼强脑"],"refinedPrompt":"给执行模型照单施工的总指令","checklist":["核对点1"]}',
+                    '要求：拆出 3~6 个清晰、可执行、低风险的步骤，严禁废话。',
+                ].join('\n')
+                : mode === 'review'
+                    ? [
+                        '你是「强脑复审官」。执行模型在按清单干活时报错或卡壳了，请用极精炼的简体中文给出纠偏指令和下一步动作。',
+                        '严格只输出一个 JSON 对象，格式为：',
+                        '{"refinedPrompt":"简明根因判断与下一步可执行纠偏指令","steps":[{"id":"s1","title":"可选修正后的剩余步骤","action":"具体动作","verifyHint":"检查点","status":"pending"}],"checklist":["验证点1"]}',
+                        '如不需要改写清单，steps 可留空数组 []。',
+                    ].join('\n')
+                    : [
+                        '你是面向非技术用户的提示词整理专家。请结合用户的想法、选择答案和已知记忆，合成一份清晰、省 Token、可直接发给 AI 执行的简体中文提示词。',
+                        '严格只输出一个 JSON 对象，格式为：',
+                        '{"refinedPrompt":"包含 目标 / 背景与约定 / 具体要求 / 验收标准 的完整提示词","checklist":["核对点1","核对点2"]}',
+                    ].join('\n');
+        const maxTokens = mode === 'plan' ? 900 : mode === 'review' ? 650 : 700;
         try {
             const reply = await this.magpieBridge.chatCompletion({
                 model: targetModel,
                 systemPrompt,
                 userPrompt,
-                maxTokens: 700,
+                maxTokens,
             });
             const content = reply.content.trim();
             if (!content) {
@@ -272,6 +473,79 @@ export class PromptCoach {
             }
             const parsed = parseJsonObject(content);
             if (parsed) {
+                if (mode === 'plan') {
+                    const parsedSteps = normalizePlanSteps(parsed.steps);
+                    const now = new Date().toISOString();
+                    const plan = parsedSteps.length > 0
+                        ? this.saveActivePlan({
+                            planId: `plan-${crypto.randomUUID().slice(0, 8)}`,
+                            goal: typeof parsed.goal === 'string' && parsed.goal.trim()
+                                ? parsed.goal.trim()
+                                : draftRedacted.value.slice(0, 120),
+                            model: targetModel,
+                            steps: parsedSteps,
+                            ...(typeof parsed.verifyCommand === 'string' && parsed.verifyCommand.trim()
+                                ? { verifyCommand: parsed.verifyCommand.trim() }
+                                : {}),
+                            replanTriggers: normalizeChecklist(parsed.replanTriggers).length
+                                ? normalizeChecklist(parsed.replanTriggers)
+                                : ['连续 2 次同类报错', '发现缺少前置条件或假设不成立'],
+                            createdAt: now,
+                            updatedAt: now,
+                        })
+                        : this.saveActivePlan(buildOfflinePlan(draftRedacted.value, targetModel));
+                    const refinedPrompt = typeof parsed.refinedPrompt === 'string' && parsed.refinedPrompt.trim()
+                        ? parsed.refinedPrompt.trim()
+                        : formatPlanAsPrompt(plan);
+                    const checklist = normalizeChecklist(parsed.checklist);
+                    return {
+                        mode,
+                        model: targetModel,
+                        enabled: true,
+                        questions: [],
+                        refinedPrompt,
+                        checklist: checklist.length ? checklist : ['按步骤执行并逐项打钩', '完成后执行最终验收'],
+                        plan,
+                        usedMemory,
+                        redactedFields,
+                        fallbackOffline: parsedSteps.length === 0,
+                        ...(typeof reply.totalTokens === 'number' ? { totalTokens: reply.totalTokens } : {}),
+                    };
+                }
+                if (mode === 'review') {
+                    const revisedSteps = normalizePlanSteps(parsed.steps);
+                    let updatedPlan = existingPlan;
+                    if (revisedSteps.length > 0) {
+                        const now = new Date().toISOString();
+                        updatedPlan = this.saveActivePlan({
+                            planId: existingPlan?.planId ?? `plan-${crypto.randomUUID().slice(0, 8)}`,
+                            goal: existingPlan?.goal ?? draftRedacted.value.slice(0, 120),
+                            model: targetModel,
+                            steps: revisedSteps,
+                            ...(existingPlan?.verifyCommand ? { verifyCommand: existingPlan.verifyCommand } : {}),
+                            replanTriggers: existingPlan?.replanTriggers ?? ['连续 2 次同类报错'],
+                            createdAt: existingPlan?.createdAt ?? now,
+                            updatedAt: now,
+                        });
+                    }
+                    const refinedPrompt = typeof parsed.refinedPrompt === 'string' && parsed.refinedPrompt.trim()
+                        ? parsed.refinedPrompt.trim()
+                        : '请先定位首条报错锚点，缩小改动范围并重新执行验证。';
+                    const checklist = normalizeChecklist(parsed.checklist);
+                    return {
+                        mode,
+                        model: targetModel,
+                        enabled: true,
+                        questions: [],
+                        refinedPrompt,
+                        checklist: checklist.length ? checklist : ['验证报错是否已消除', '确认未破坏现有步骤'],
+                        ...(updatedPlan ? { plan: updatedPlan } : {}),
+                        usedMemory,
+                        redactedFields,
+                        fallbackOffline: false,
+                        ...(typeof reply.totalTokens === 'number' ? { totalTokens: reply.totalTokens } : {}),
+                    };
+                }
                 const questions = mode === 'clarify' ? normalizeQuestions(parsed.questions) : [];
                 const refinedPrompt = typeof parsed.refinedPrompt === 'string' && parsed.refinedPrompt.trim()
                     ? parsed.refinedPrompt.trim()
@@ -305,13 +579,15 @@ export class PromptCoach {
                 };
             }
             // 模型直接返回纯文本时优雅使用原文
+            const fallbackPlan = mode === 'plan' ? this.saveActivePlan(buildOfflinePlan(draftRedacted.value, targetModel)) : existingPlan;
             return {
                 mode,
                 model: targetModel,
                 enabled: true,
                 questions: mode === 'clarify' ? buildOfflineQuestions(draftRedacted.value) : [],
                 refinedPrompt: content,
-                checklist: ['已由模型直接合成提示词'],
+                checklist: ['已由模型直接合成回复'],
+                ...(fallbackPlan ? { plan: fallbackPlan } : {}),
                 usedMemory,
                 redactedFields,
                 fallbackOffline: false,
@@ -319,6 +595,36 @@ export class PromptCoach {
             };
         }
         catch {
+            if (mode === 'plan') {
+                const plan = this.saveActivePlan(buildOfflinePlan(draftRedacted.value, targetModel));
+                return {
+                    mode,
+                    model: targetModel,
+                    enabled: true,
+                    questions: [],
+                    refinedPrompt: formatPlanAsPrompt(plan),
+                    checklist: ['当前网关不可用，已生成本地通用施工清单兜底'],
+                    plan,
+                    usedMemory,
+                    redactedFields,
+                    fallbackOffline: true,
+                };
+            }
+            if (mode === 'review') {
+                const errHint = errorRedacted ? `针对报错「${errorRedacted.value.slice(0, 120)}」：` : '';
+                return {
+                    mode,
+                    model: targetModel,
+                    enabled: true,
+                    questions: [],
+                    refinedPrompt: `${errHint}网关暂不可用。建议先检查首条报错所在文件与参数，回退到最小可运行改动后重跑验证。`,
+                    checklist: ['当前网关不可用，已提供本地纠偏建议'],
+                    ...(existingPlan ? { plan: existingPlan } : {}),
+                    usedMemory,
+                    redactedFields,
+                    fallbackOffline: true,
+                };
+            }
             return {
                 mode,
                 model: targetModel,

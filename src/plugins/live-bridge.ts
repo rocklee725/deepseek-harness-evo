@@ -201,6 +201,23 @@ interface ToolsServiceLike {
   register(definition: Record<string, unknown>): Disposer | void;
 }
 
+function formatPlanSummary(plan?: {
+  goal: string;
+  steps: Array<{ id: string; title: string; action: string; status: string; verifyHint?: string }>;
+  verifyCommand?: string;
+  replanTriggers: string[];
+}): string {
+  if (!plan || plan.steps.length === 0) return '';
+  const lines = [`目标：${plan.goal}`];
+  plan.steps.forEach((s, idx) => {
+    const verify = s.verifyHint ? `（检查：${s.verifyHint}）` : '';
+    lines.push(`${idx + 1}. [${s.status}] ${s.title}：${s.action}${verify}`);
+  });
+  if (plan.verifyCommand) lines.push(`最终验收：${plan.verifyCommand}`);
+  if (plan.replanTriggers.length > 0) lines.push(`回呼强脑条件：${plan.replanTriggers.join('；')}`);
+  return lines.join('\n');
+}
+
 function buildHelperBrainToolDef(
   promptCoach: PromptCoach,
   getActiveProjectId: () => string | undefined
@@ -208,23 +225,27 @@ function buildHelperBrainToolDef(
   return {
     name: 'evo_helper_brain',
     description:
-      '随身辅助大脑（由用户在「进化中心」选择开关与 Magpie 路由组）。当用户提出模糊需求、想做工具/复杂任务但说不清细节、或明确说「问问辅助大脑 / 帮我理清思路」时调用；clarify 模式输出最多 3 个大白话选择题，rewrite 模式合成清晰可执行的提示词方案。',
+      '随身辅助大脑（一脑三用：由用户在「进化中心」选择开关与 Magpie 路由组）。clarify=模糊需求出选择题；rewrite=整理专业提示词；plan=复杂多步任务先让强脑出施工清单并钉进上下文，再由当前省钱模型照单施工；review=执行报错卡壳时带 errorContext 让强脑复审纠偏。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         draft: {
           type: 'string',
-          description: '用户的原始大白话想法或需求草稿',
+          description: '用户的原始大白话想法、任务目标或复审说明',
         },
         mode: {
           type: 'string',
-          enum: ['clarify', 'rewrite'],
-          description: 'clarify=先出选择题理清需求（默认）；rewrite=直接整理为可执行提示词',
+          enum: ['clarify', 'rewrite', 'plan', 'review'],
+          description: 'clarify=出选择题（默认）；rewrite=整理提示词；plan=强脑出分步施工清单；review=报错卡壳回呼强脑纠偏',
         },
         projectId: {
           type: 'string',
           description: '可选：附带指定项目的 MEMORY.md 标识',
+        },
+        errorContext: {
+          type: 'string',
+          description: '可选：review 模式下传入报错摘要或卡壳现场（会自动脱敏）',
         },
       },
       required: ['draft'],
@@ -238,6 +259,8 @@ function buildHelperBrainToolDef(
           model: { type: 'string' },
           mode: { type: 'string' },
           refinedPrompt: { type: 'string' },
+          planSummary: { type: 'string' },
+          stepsCount: { type: 'number' },
           questions: {
             type: 'array',
             items: {
@@ -259,6 +282,8 @@ function buildHelperBrainToolDef(
           'model',
           'mode',
           'refinedPrompt',
+          'planSummary',
+          'stepsCount',
           'questions',
           'checklist',
           'fallbackOffline',
@@ -271,7 +296,7 @@ function buildHelperBrainToolDef(
           return [{ type: 'text', text: lines.join('\n') }];
         }
         lines.push(
-          `[随身辅助大脑 · ${String(value.model)}${value.fallbackOffline ? '（离线模板兜底）' : ''}]`
+          `[随身辅助大脑 · ${String(value.model)} · ${String(value.mode)}${value.fallbackOffline ? '（离线模板兜底）' : ''}]`
         );
         const questions = Array.isArray(value.questions)
           ? (value.questions as Array<{ id: string; question: string; options: string[] }>)
@@ -283,9 +308,14 @@ function buildHelperBrainToolDef(
             lines.push(`  选项：${q.options.join(' / ')}`);
           }
         }
+        if (typeof value.planSummary === 'string' && value.planSummary.trim()) {
+          lines.push('');
+          lines.push('强脑施工清单（已自动钉入上下文）：');
+          lines.push(value.planSummary.trim());
+        }
         if (typeof value.refinedPrompt === 'string' && value.refinedPrompt.trim()) {
           lines.push('');
-          lines.push('整理后的任务提示词：');
+          lines.push(value.mode === 'review' ? '强脑纠偏指令：' : '整理后的任务提示词：');
           lines.push(value.refinedPrompt.trim());
         }
         const checklist = Array.isArray(value.checklist)
@@ -300,17 +330,29 @@ function buildHelperBrainToolDef(
     },
     host: 'independent',
     timeoutMs: 30000,
-    async execute(args: { draft: string; mode?: 'clarify' | 'rewrite'; projectId?: string }) {
+    async execute(args: {
+      draft: string;
+      mode?: 'clarify' | 'rewrite' | 'plan' | 'review';
+      projectId?: string;
+      errorContext?: string;
+    }) {
+      const mode =
+        args.mode === 'rewrite' || args.mode === 'plan' || args.mode === 'review'
+          ? args.mode
+          : 'clarify';
       const res = await promptCoach.assist({
         draft: args.draft,
-        mode: args.mode === 'rewrite' ? 'rewrite' : 'clarify',
+        mode,
         projectId: args.projectId?.trim() || getActiveProjectId(),
+        errorContext: args.errorContext,
       });
       return {
         enabled: res.enabled,
         model: res.model,
         mode: res.mode,
         refinedPrompt: res.refinedPrompt,
+        planSummary: formatPlanSummary(res.plan),
+        stepsCount: res.plan?.steps.length ?? 0,
         questions: res.questions,
         checklist: res.checklist,
         fallbackOffline: res.fallbackOffline,
@@ -606,12 +648,15 @@ export function apply(ctx: CordisLikeContext, config: EvoRootConfig = {}): Dispo
         const base = notebook.renderCompactPromptContext({
           projectId: activeProjectId,
           skillSummariesText: skillText,
-          maxTokens: 1100,
+          maxTokens: 960,
         });
         const coachHint = promptCoach.isEnabled()
-          ? '[随身辅助大脑已上岗] 当用户需求较模糊、想做工具/复杂任务但说不清细节，或明确说「问问辅助大脑 / 帮我理清思路」时，优先调用 `evo_helper_brain` 工具在当前对话内直接协助用户梳理选择题或整理任务提示词。'
+          ? '[随身辅助大脑已上岗 · 一脑三用] 需求模糊时调 `evo_helper_brain(mode="clarify")` 出选择题；多步复杂任务先调 `evo_helper_brain(mode="plan")` 让强脑出施工清单再由当前模型照单一步步干；连续报错或卡壳时带 `errorContext` 调 `evo_helper_brain(mode="review")` 让强脑复审纠偏。'
           : '';
-        return [base, coachHint].filter(Boolean).join('\n\n');
+        const activePlanText = promptCoach.isEnabled()
+          ? promptCoach.renderCompactActivePlan(180)
+          : '';
+        return [base, coachHint, activePlanText].filter(Boolean).join('\n\n');
       };
 
       if (promptSvc && typeof promptSvc.context === 'function') {

@@ -290,4 +290,173 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
     expect(cfg.enabled).toBe(false);
     expect(cfg.model).toBe('group/locmodel');
   });
+
+  it('6. 强脑出施工清单（plan）与报错复审（review）合体于同一 evo_helper_brain 工具并自动钉入上下文', async () => {
+    const seenPrompts: string[] = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      const sys = body.messages.find((m) => m.role === 'system')?.content ?? '';
+      const user = body.messages.find((m) => m.role === 'user')?.content ?? '';
+      seenPrompts.push(user);
+
+      if (sys.includes('强脑规划师')) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    goal: '做个发票归档脚本',
+                    steps: [
+                      { id: 's1', title: '扫描目录', action: '列出所有 PDF 文件', verifyHint: '数量正确' },
+                      { id: 's2', title: '按月归档', action: '复制到 YYYY-MM 目录', verifyHint: '保留原件' },
+                    ],
+                    verifyCommand: 'node archive.mjs --dry-run',
+                    replanTriggers: ['连续 2 次权限报错'],
+                    refinedPrompt: '按 2 步完成归档',
+                    checklist: ['保留原件'],
+                  }),
+                },
+              },
+            ],
+            usage: { total_tokens: 150 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  refinedPrompt: '先检查目标目录写入权限，改用临时目录验证',
+                  steps: [],
+                  checklist: ['确认写入权限正常'],
+                }),
+              },
+            },
+          ],
+          usage: { total_tokens: 90 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    runtime = createEvoRuntime(evoRoot);
+    const bridge = new MagpieTierBridge({}, { evoRoot, fetchImpl: mockFetch });
+    const coach = new PromptCoach(evoRoot, { magpieBridge: bridge, notebook: runtime.notebook });
+
+    const tools = new Map<string, any>();
+    const promptTexts: Array<() => string> = [];
+    const disposers: Disposer[] = [];
+    const mockCtx: CordisLikeContext = {
+      get: (k: string) => {
+        if (k === 'evoKernel') return { evoRoot, redactor: runtime!.redactor };
+        if (k === 'evoTrajectory') return runtime!.trajectory;
+        if (k === 'evoSkillLoop') return runtime!.skills;
+        if (k === 'evoMemory') return runtime!.memory;
+        if (k === 'evoTelemetry') return runtime!.telemetry;
+        if (k === 'evoFlashBooster') return runtime!.flashBooster;
+        if (k === 'evoVaccine') return runtime!.vaccine;
+        if (k === 'evoNotebook') return runtime!.notebook;
+        if (k === 'evoPromptCoach') return coach;
+        if (k === 'tools') {
+          return {
+            register(def: any) {
+              tools.set(def.name, def);
+              return () => tools.delete(def.name);
+            },
+          };
+        }
+        if (k === 'systemPrompt') {
+          return {
+            context(reg: { text: () => string }) {
+              promptTexts.push(reg.text);
+              return () => {};
+            },
+          };
+        }
+        return undefined;
+      },
+      on: () => () => {},
+      effect: (cb) => {
+        const d = cb();
+        if (typeof d === 'function') disposers.push(d);
+        return () => {};
+      },
+    };
+
+    liveBridgePlugin.apply(mockCtx, { evoRoot });
+    // 确认仅注册 1 个工具，没有重复膨胀 schema
+    expect(tools.size).toBe(1);
+    const tool = tools.get('evo_helper_brain');
+
+    const planOut = await tool.execute({ draft: '做个发票归档脚本', mode: 'plan' });
+    expect(planOut.mode).toBe('plan');
+    expect(planOut.stepsCount).toBe(2);
+    expect(planOut.planSummary).toContain('扫描目录');
+    const renderedPlan = tool.output.render({ draft: '做个发票归档脚本' }, planOut);
+    expect(renderedPlan[0].text).toContain('强脑施工清单');
+
+    // 上下文自动钉入精简施工单
+    expect(promptTexts[0]!()).toContain('[强脑施工单]');
+    expect(promptTexts[0]!()).toContain('做个发票归档脚本');
+
+    // 报错回呼强脑复审，验证报错脱敏 + 注入施工清单
+    const revOut = await tool.execute({
+      draft: '归档失败',
+      mode: 'review',
+      errorContext: 'EACCES api_key=sk-abcdef1234567890abcdef',
+    });
+    expect(revOut.mode).toBe('review');
+    expect(revOut.refinedPrompt).toContain('写入权限');
+    expect(seenPrompts[1]).toContain('[强脑施工单]');
+    expect(seenPrompts[1]).not.toContain('sk-abcdef1234567890abcdef');
+
+    // 全部标记完成后，上下文自动收起施工单（0 浪费）
+    coach.updateStepStatus('s1', 'done');
+    coach.updateStepStatus('s2', 'done');
+    expect(coach.renderCompactActivePlan()).toBe('');
+
+    for (const d of disposers) d();
+  });
+
+  it('7. 看板 /api/prompt-coach/plan/step 与 /plan/clear 可用且 client.js 含「强脑出施工清单」无 input/datalist', async () => {
+    runtime = createEvoRuntime(evoRoot);
+    runtime.promptCoach.saveActivePlan({
+      planId: 'plan-ui-test',
+      goal: '测试 UI 清单',
+      model: 'group/t1',
+      steps: [{ id: 's1', title: '第一步', action: '检查配置', status: 'pending' }],
+      replanTriggers: ['连续 2 次报错'],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    const { url } = await runtime.dashboard.start(0);
+
+    const stepRes = await fetch(`${url}/api/prompt-coach/plan/step`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stepId: 's1', status: 'done' }),
+    });
+    expect(stepRes.status).toBe(200);
+    const stepJson = (await stepRes.json()) as {
+      activePlan: { steps: Array<{ id: string; status: string }> };
+    };
+    expect(stepJson.activePlan.steps[0]!.status).toBe('done');
+
+    const clearRes = await fetch(`${url}/api/prompt-coach/plan/clear`, { method: 'POST' });
+    expect(clearRes.status).toBe(200);
+    expect(((await clearRes.json()) as { activePlan: null }).activePlan).toBeNull();
+
+    const repoRoot = nodePath.resolve(import.meta.dirname, '..');
+    const clientCode = fs.readFileSync(nodePath.join(repoRoot, 'client.js'), 'utf8');
+    expect(clientCode).toContain('强脑出施工清单');
+    expect(clientCode).not.toContain('"input"');
+    expect(clientCode).not.toContain('datalist');
+  });
 });

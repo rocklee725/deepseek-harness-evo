@@ -10,10 +10,11 @@
 import { SecretRedactor } from '../kernel/redact.js';
 import type { EvoNotebookStore } from '../memory/notebook.js';
 import type { MagpieTierBridge } from '../routing/magpie-bridge.js';
-import type { Disposer, PromptCoachConfig, PromptCoachRequest, PromptCoachResult } from '../types.js';
+import { type Disposer, type ExecutionPlanDocument, type ExecutionPlanStepStatus, type PromptCoachConfig, type PromptCoachRequest, type PromptCoachResult } from '../types.js';
 export declare class PromptCoach {
     private readonly rootKey;
     private readonly configPath;
+    private readonly activePlanPath;
     private readonly magpieBridge;
     private readonly notebook;
     private readonly redactor;
@@ -24,6 +25,11 @@ export declare class PromptCoach {
         notebook: EvoNotebookStore;
         redactor?: SecretRedactor;
     });
+    getActivePlan(): ExecutionPlanDocument | undefined;
+    saveActivePlan(plan: ExecutionPlanDocument): ExecutionPlanDocument;
+    updateStepStatus(stepId: string, status: ExecutionPlanStepStatus): ExecutionPlanDocument;
+    clearActivePlan(): void;
+    renderCompactActivePlan(maxTokens?: number): string;
     private loadConfig;
     getConfig(): PromptCoachConfig;
     isEnabled(): boolean;
