@@ -184,7 +184,10 @@ describe('DSH-Evo P6 真实对话桥接、记忆本与端口自动接管验收�
       const prePass = await ctx.waterfall('agent/pre-step', { agent: { session }, messages: [] });
       expect(prePass).toBeUndefined();
 
-      ctx.emit('session/event', session, { type: 'turn/end', data: {} });
+      ctx.emit('session/event', session, {
+        type: 'turn/end',
+        data: { reason: { kind: 'completed' } },
+      });
     }
 
     // 模拟连续 2 次同类报错
@@ -201,23 +204,28 @@ describe('DSH-Evo P6 真实对话桥接、记忆本与端口自动接管验收�
     );
 
     expect(runtime.notebook.readUserMemory()).toContain('PowerShell 5.1');
-    expect(runtime.skills.listAllActive().length).toBeGreaterThanOrEqual(1);
+    // Codex 验收红线 ①：completed 仅入 candidates/，绝不直接晋升 active
+    expect(runtime.skills.listAllActive()).toHaveLength(0);
+    expect(runtime.skills.listCandidates().length).toBeGreaterThanOrEqual(1);
     expect(runtime.telemetry.getFailureClusters(2).length).toBeGreaterThanOrEqual(1);
 
     const stats = readLiveStats(evoRoot);
     expect(stats.liveTurns).toBe(3);
     expect(stats.liveToolCalls).toBe(8);
     expect(stats.liveErrors).toBe(2);
-    expect(stats.liveOutputLinesTrimmed).toBe(60); // 3 * (80 - 60)
-    expect(stats.autoDistilledSkills).toBe(1);
+    // read_file 属于非裁切工具，实际未改写输出时 liveOutputLinesTrimmed 必须为 0
+    expect(stats.liveOutputLinesTrimmed).toBe(0);
+    expect(stats.autoCandidateSkills).toBe(1);
+    expect(stats.autoDistilledSkills).toBe(0);
 
-    // 动态提示词求值应包含刚沉淀的用户记忆与技能
+    // 动态提示词求值应按 session 隔离，传入带 projectId 的 assembleCtx 才包含用户记忆与项目范围
     const ctxText =
       typeof promptRegistrations[0]!.text === 'function'
-        ? promptRegistrations[0]!.text()
+        ? (promptRegistrations[0]!.text as (ctx?: unknown) => string)({
+            session: { id: 'live-s1', projectId: 'demo-app' },
+          })
         : promptRegistrations[0]!.text;
     expect(ctxText).toContain('PowerShell 5.1');
-    expect(ctxText).toContain('可按需展开的技能目录');
 
     ctx.disposeAll();
   });
@@ -231,10 +239,15 @@ describe('DSH-Evo P6 真实对话桥接、记忆本与端口自动接管验收�
     const busyPort = (blocker.address() as AddressInfo).port;
 
     runtime = createEvoRuntime(evoRoot);
-    await runtime.dashboard.start(busyPort, { takeoverRetryMs: 80 });
+    const { authToken } = await runtime.dashboard.start(busyPort, { takeoverRetryMs: 80 });
 
     // 确认此时旧进程仍占坑
-    const beforeRes = await fetch(`http://127.0.0.1:${busyPort}/api/overview`);
+    const beforeRes = await fetch(`http://127.0.0.1:${busyPort}/api/overview`, {
+      headers: {
+        Authorization: `Bearer ${authToken}`,
+        'X-DSH-Plugin-Client': 'dsh-evo-bundle',
+      },
+    });
     const beforeJson = (await beforeRes.json()) as { holder?: string };
     expect(beforeJson.holder).toBe('old');
 
@@ -245,7 +258,12 @@ describe('DSH-Evo P6 真实对话桥接、记忆本与端口自动接管验收�
     for (let i = 0; i < 20; i++) {
       await new Promise((r) => setTimeout(r, 60));
       try {
-        const res = await fetch(`http://127.0.0.1:${busyPort}/api/overview`);
+        const res = await fetch(`http://127.0.0.1:${busyPort}/api/overview`, {
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'X-DSH-Plugin-Client': 'dsh-evo-bundle',
+          },
+        });
         if (res.ok) {
           const data = (await res.json()) as { kernelIntegrity?: { valid: boolean } };
           if (data.kernelIntegrity?.valid) {
@@ -262,11 +280,16 @@ describe('DSH-Evo P6 真实对话桥接、记忆本与端口自动接管验收�
 
   it('4. /api/memory GET/POST 与 client.js 记忆本页签联动完整', async () => {
     runtime = createEvoRuntime(evoRoot);
-    const { url } = await runtime.dashboard.start(0);
+    const { url, authToken } = await runtime.dashboard.start(0);
+    const authHeaders = (extra: Record<string, string> = {}) => ({
+      Authorization: `Bearer ${authToken}`,
+      'X-DSH-Plugin-Client': 'dsh-evo-bundle',
+      ...extra,
+    });
 
     const postUser = await fetch(`${url}/api/memory/user`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ content: '- 偏好简洁中文回复\n- secret_key=my_super_secret' }),
     });
     expect(postUser.status).toBe(200);
@@ -276,12 +299,12 @@ describe('DSH-Evo P6 真实对话桥接、记忆本与端口自动接管验收�
 
     const postProj = await fetch(`${url}/api/memory/project`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ projectId: 'dsh-evo', content: '- 保持 400 token 救场上限' }),
     });
     expect(postProj.status).toBe(200);
 
-    const getMem = await fetch(`${url}/api/memory?project=dsh-evo`);
+    const getMem = await fetch(`${url}/api/memory?project=dsh-evo`, { headers: authHeaders() });
     expect(getMem.status).toBe(200);
     const snap = (await getMem.json()) as {
       userMemory: string;
@@ -294,7 +317,7 @@ describe('DSH-Evo P6 真实对话桥接、记忆本与端口自动接管验收�
     expect(snap.projectMemory).toContain('400 token');
     expect(snap.projects.some((p) => p.projectId === 'dsh-evo')).toBe(true);
 
-    const ovRes = await fetch(`${url}/api/overview`);
+    const ovRes = await fetch(`${url}/api/overview`, { headers: authHeaders() });
     const ov = (await ovRes.json()) as {
       notebookSummary?: { projectCount: number };
       liveStats?: { liveTurns: number };

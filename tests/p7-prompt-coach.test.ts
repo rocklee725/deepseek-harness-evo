@@ -131,7 +131,12 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
   it('3. 看板 HTTP 接口（GET/POST /api/prompt-coach & /model）与网页第 5 页签完整可用', async () => {
     runtime = createEvoRuntime(evoRoot);
     runtime.notebook.writeProjectMemory('demo-proj', '- 偏好轻量方案');
-    const { url } = await runtime.dashboard.start(0);
+    const { url, authToken } = await runtime.dashboard.start(0);
+    const authHeaders = (extra: Record<string, string> = {}) => ({
+      Authorization: `Bearer ${authToken}`,
+      'X-DSH-Plugin-Client': 'dsh-evo-bundle',
+      ...extra,
+    });
 
     const htmlRes = await fetch(`${url}/`);
     const html = await htmlRes.text();
@@ -140,13 +145,13 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
 
     const setRes = await fetch(`${url}/api/prompt-coach/model`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ model: 'group/pojia' }),
     });
     expect(setRes.status).toBe(200);
     expect(((await setRes.json()) as { model: string }).model).toBe('group/pojia');
 
-    const metaRes = await fetch(`${url}/api/prompt-coach`);
+    const metaRes = await fetch(`${url}/api/prompt-coach`, { headers: authHeaders() });
     expect(metaRes.status).toBe(200);
     const meta = (await metaRes.json()) as {
       model: string;
@@ -159,7 +164,7 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
 
     const badRes = await fetch(`${url}/api/prompt-coach`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ draft: '   ', mode: 'clarify' }),
     });
     expect(badRes.status).toBe(400);
@@ -237,8 +242,8 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
         }
         if (k === 'systemPrompt') {
           return {
-            context(reg: { text: () => string }) {
-              promptTexts.push(reg.text);
+            context(reg: { text: (ctx?: unknown) => string }) {
+              promptTexts.push(reg.text as () => string);
               return () => {};
             },
           };
@@ -279,10 +284,14 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
     expect(tools.has('evo_helper_brain')).toBe(false);
 
     // 看板 API /api/prompt-coach/config 端到端切换开关与模型
-    const { url } = await runtime.dashboard.start(0);
+    const { url, authToken } = await runtime.dashboard.start(0);
     const cfgRes = await fetch(`${url}/api/prompt-coach/config`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: `Bearer ${authToken}`,
+        'X-DSH-Plugin-Client': 'dsh-evo-bundle',
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify({ enabled: false, model: 'group/locmodel' }),
     });
     expect(cfgRes.status).toBe(200);
@@ -374,8 +383,8 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
         }
         if (k === 'systemPrompt') {
           return {
-            context(reg: { text: () => string }) {
-              promptTexts.push(reg.text);
+            context(reg: { text: (ctx?: unknown) => string }) {
+              promptTexts.push(reg.text as () => string);
               return () => {};
             },
           };
@@ -395,21 +404,28 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
     expect(tools.size).toBe(1);
     const tool = tools.get('evo_helper_brain');
 
-    const planOut = await tool.execute({ draft: '做个发票归档脚本', mode: 'plan' });
+    const planOut = await tool.execute({
+      draft: '做个发票归档脚本',
+      mode: 'plan',
+      projectId: 'invoice-proj',
+    });
     expect(planOut.mode).toBe('plan');
     expect(planOut.stepsCount).toBe(2);
     expect(planOut.planSummary).toContain('扫描目录');
     const renderedPlan = tool.output.render({ draft: '做个发票归档脚本' }, planOut);
     expect(renderedPlan[0].text).toContain('强脑施工清单');
 
-    // 上下文自动钉入精简施工单
-    expect(promptTexts[0]!()).toContain('[强脑施工单]');
-    expect(promptTexts[0]!()).toContain('做个发票归档脚本');
+    // 上下文按 assembleCtx.session.projectId 自动钉入精简施工单（未知会话不泄露）
+    const renderScoped = promptTexts[0]! as unknown as (ctx?: unknown) => string;
+    expect(renderScoped({ session: { id: 's1', projectId: 'invoice-proj' } })).toContain('[强脑施工单]');
+    expect(renderScoped({ session: { id: 's1', projectId: 'invoice-proj' } })).toContain('做个发票归档脚本');
+    expect(renderScoped({})).not.toContain('[强脑施工单]');
 
     // 报错回呼强脑复审，验证报错脱敏 + 注入施工清单
     const revOut = await tool.execute({
       draft: '归档失败',
       mode: 'review',
+      projectId: 'invoice-proj',
       errorContext: 'EACCES api_key=sk-abcdef1234567890abcdef',
     });
     expect(revOut.mode).toBe('review');
@@ -418,9 +434,9 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
     expect(seenPrompts[1]).not.toContain('sk-abcdef1234567890abcdef');
 
     // 全部标记完成后，上下文自动收起施工单（0 浪费）
-    coach.updateStepStatus('s1', 'done');
-    coach.updateStepStatus('s2', 'done');
-    expect(coach.renderCompactActivePlan()).toBe('');
+    coach.updateStepStatus('s1', 'done', 'invoice-proj');
+    coach.updateStepStatus('s2', 'done', 'invoice-proj');
+    expect(coach.renderCompactActivePlan(180, 'invoice-proj')).toBe('');
 
     for (const d of disposers) d();
   });
@@ -436,11 +452,16 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     });
-    const { url } = await runtime.dashboard.start(0);
+    const { url, authToken } = await runtime.dashboard.start(0);
+    const authHeaders = (extra: Record<string, string> = {}) => ({
+      Authorization: `Bearer ${authToken}`,
+      'X-DSH-Plugin-Client': 'dsh-evo-bundle',
+      ...extra,
+    });
 
     const stepRes = await fetch(`${url}/api/prompt-coach/plan/step`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ stepId: 's1', status: 'done' }),
     });
     expect(stepRes.status).toBe(200);
@@ -449,7 +470,10 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
     };
     expect(stepJson.activePlan.steps[0]!.status).toBe('done');
 
-    const clearRes = await fetch(`${url}/api/prompt-coach/plan/clear`, { method: 'POST' });
+    const clearRes = await fetch(`${url}/api/prompt-coach/plan/clear`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
     expect(clearRes.status).toBe(200);
     expect(((await clearRes.json()) as { activePlan: null }).activePlan).toBeNull();
 
@@ -569,10 +593,14 @@ describe('DSH-Evo P7 提示词 / 需求助手（辅助大脑）验收测试', ()
     expect(res.notice).toContain('自动切换备用组');
     expect(res.questions.length).toBe(1);
 
-    const { url } = await runtime.dashboard.start(0);
+    const { url, authToken } = await runtime.dashboard.start(0);
     const cfgRes = await fetch(`${url}/api/prompt-coach/config`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: `Bearer ${authToken}`,
+        'X-DSH-Plugin-Client': 'dsh-evo-bundle',
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify({ fallbackModel: 'group/pojia' }),
     });
     expect(cfgRes.status).toBe(200);

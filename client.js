@@ -16,8 +16,18 @@ window.__ModuleLoader__.load({
     var useEffect = React.useEffect;
     var useCallback = React.useCallback;
 
-    var API_BASE = "http://127.0.0.1:4318";
+    var PLUGIN_ID = "dsh-evo-bundle";
+    var API_BASE = "/api/dsh-evo";
+    var CLIENT_HEADER = "X-DSH-Plugin-Client";
     var STYLE_ID = "dsh-evo-workbench-styles";
+
+    function apiFetch(path, init) {
+      var opts = init ? Object.assign({}, init) : {};
+      var headers = Object.assign({}, opts.headers || {});
+      headers[CLIENT_HEADER] = PLUGIN_ID;
+      opts.headers = headers;
+      return fetch(API_BASE + path, opts);
+    }
 
     var GROUP_LABELS = {
       "group/t2": "group/t2 — T2 强力与免费（DeepSeek Flash 优先）",
@@ -287,8 +297,8 @@ window.__ModuleLoader__.load({
       var loadAll = useCallback(async function () {
         try {
           var responses = await Promise.all([
-            fetch(API_BASE + "/api/overview"),
-            fetch(API_BASE + "/api/routing"),
+            apiFetch("/overview"),
+            apiFetch("/routing"),
           ]);
           if (!responses[0].ok) throw new Error("HTTP " + responses[0].status);
           var ov = await responses[0].json();
@@ -311,7 +321,7 @@ window.__ModuleLoader__.load({
       var loadMemory = useCallback(async function (projectId) {
         try {
           var qs = projectId ? "?project=" + encodeURIComponent(projectId) : "";
-          var res = await fetch(API_BASE + "/api/memory" + qs);
+          var res = await apiFetch("/memory" + qs);
           if (!res.ok) return;
           var snap = await res.json();
           setUserMemory(snap.userMemory || "");
@@ -329,7 +339,7 @@ window.__ModuleLoader__.load({
 
       var loadCoachMeta = useCallback(async function () {
         try {
-          var res = await fetch(API_BASE + "/api/prompt-coach");
+          var res = await apiFetch("/prompt-coach");
           if (!res.ok) return;
           var data = await res.json();
           setCoachEnabled(data.enabled !== false);
@@ -355,7 +365,7 @@ window.__ModuleLoader__.load({
       }, [loadAll, loadMemory, loadCoachMeta]);
 
       var setAutonomy = async function (level) {
-        await fetch(API_BASE + "/api/autonomy", {
+        await apiFetch("/autonomy", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ level: level }),
@@ -366,7 +376,7 @@ window.__ModuleLoader__.load({
       var runDreamer = async function () {
         setBusy(true);
         try {
-          await fetch(API_BASE + "/api/dreamer/run", { method: "POST" });
+          await apiFetch("/dreamer/run", { method: "POST" });
           await loadAll();
           setActiveTab("reports");
           flashTip("整理完成，已生成最新战报");
@@ -376,7 +386,7 @@ window.__ModuleLoader__.load({
       };
 
       var refreshGroups = async function () {
-        var res = await fetch(API_BASE + "/api/routing");
+        var res = await apiFetch("/routing");
         if (res.ok) {
           var rt = await res.json();
           setGroups(rt.availableModels || []);
@@ -401,7 +411,7 @@ window.__ModuleLoader__.load({
 
       var saveRoster = async function () {
         if (!roster) return;
-        var res = await fetch(API_BASE + "/api/routing", {
+        var res = await apiFetch("/routing", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -419,8 +429,10 @@ window.__ModuleLoader__.load({
       };
 
       var actProposal = async function (id, action) {
-        await fetch(API_BASE + "/api/proposals/" + encodeURIComponent(id) + "/" + action, {
+        await apiFetch("/proposals/action", {
           method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ proposalId: id, action: action }),
         });
         await loadAll();
       };
@@ -446,7 +458,7 @@ window.__ModuleLoader__.load({
       };
 
       var saveUserMemory = async function () {
-        var res = await fetch(API_BASE + "/api/memory/user", {
+        var res = await apiFetch("/memory/user", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ content: userMemory }),
@@ -468,7 +480,7 @@ window.__ModuleLoader__.load({
       };
 
       var saveCoachConfig = async function (patch) {
-        var res = await fetch(API_BASE + "/api/prompt-coach/config", {
+        var res = await apiFetch("/prompt-coach/config", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(patch),
@@ -527,7 +539,7 @@ window.__ModuleLoader__.load({
                 projectId: coachProjectId,
                 answers: picked,
               };
-          var res = await fetch(API_BASE + "/api/prompt-coach", {
+          var res = await apiFetch("/prompt-coach", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(reqBody),
@@ -561,7 +573,7 @@ window.__ModuleLoader__.load({
       };
 
       var togglePlanStep = async function (stepId, nextStatus) {
-        var res = await fetch(API_BASE + "/api/prompt-coach/plan/step", {
+        var res = await apiFetch("/prompt-coach/plan/step", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ stepId: stepId, status: nextStatus }),
@@ -573,7 +585,7 @@ window.__ModuleLoader__.load({
       };
 
       var clearCoachPlan = async function () {
-        var res = await fetch(API_BASE + "/api/prompt-coach/plan/clear", { method: "POST" });
+        var res = await apiFetch("/prompt-coach/plan/clear", { method: "POST" });
         if (res.ok) {
           setCoachActivePlan(null);
           flashCoachTip("已清空施工清单");
@@ -602,7 +614,7 @@ window.__ModuleLoader__.load({
           flashMemTip("请先新建或选择项目");
           return;
         }
-        var res = await fetch(API_BASE + "/api/memory/project", {
+        var res = await apiFetch("/memory/project", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ projectId: activeProjectId, content: projectMemory }),

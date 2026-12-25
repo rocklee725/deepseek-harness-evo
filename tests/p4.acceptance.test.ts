@@ -279,7 +279,12 @@ describe('DSH-Evo P4 元进化与可视化看板验收测试套件', () => {
       reviewerModelId: 'claude-sonnet-4',
     });
 
-    const { url } = await runtime.dashboard.start(0);
+    const { url, authToken } = await runtime.dashboard.start(0);
+    const authHeaders = (extra: Record<string, string> = {}) => ({
+      Authorization: `Bearer ${authToken}`,
+      'X-DSH-Plugin-Client': 'dsh-evo-bundle',
+      ...extra,
+    });
     expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
 
     // 验证 HTML 首页
@@ -289,7 +294,7 @@ describe('DSH-Evo P4 元进化与可视化看板验收测试套件', () => {
     expect(html).toContain('DSH-Evo 进化看板');
 
     // 验证 /api/overview 数据完整性与血缘可追溯
-    const ovRes = await fetch(`${url}/api/overview`);
+    const ovRes = await fetch(`${url}/api/overview`, { headers: authHeaders() });
     expect(ovRes.status).toBe(200);
     const overview = (await ovRes.json()) as DashboardOverview;
     expect(overview.kernelIntegrity.valid).toBe(true);
@@ -302,20 +307,27 @@ describe('DSH-Evo P4 元进化与可视化看板验收测试套件', () => {
     // 端到端一键审批与一键回滚
     const approveRes = await fetch(`${url}/api/proposals/${metaProp.proposalId}/approve`, {
       method: 'POST',
+      headers: authHeaders(),
     });
     expect(approveRes.status).toBe(200);
     expect(runtime.metaOptimizer.getMetaConfig().maxExposedTools).toBe(6);
 
     const rollbackRes = await fetch(`${url}/api/proposals/${metaProp.proposalId}/rollback`, {
       method: 'POST',
+      headers: authHeaders(),
     });
     expect(rollbackRes.status).toBe(200);
     expect(runtime.metaOptimizer.getMetaConfig().maxExposedTools).toBe(8);
 
     // 端到端触发整理并生成战报
-    const dreamRes = await fetch(`${url}/api/dreamer/run`, { method: 'POST' });
+    const dreamRes = await fetch(`${url}/api/dreamer/run`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
     expect(dreamRes.status).toBe(200);
-    const ovAfter = (await (await fetch(`${url}/api/overview`)).json()) as DashboardOverview;
+    const ovAfter = (
+      await (await fetch(`${url}/api/overview`, { headers: authHeaders() })).json()
+    ) as DashboardOverview;
     expect(ovAfter.reports.length).toBeGreaterThanOrEqual(1);
     expect(ovAfter.reports[0]).toContain('每日进化战报');
 

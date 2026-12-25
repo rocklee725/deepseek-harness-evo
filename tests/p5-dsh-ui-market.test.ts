@@ -27,18 +27,38 @@ describe('DSH-Evo P5 侧边栏操作台、CORS 与发现页索引验收测试', 
     fs.rmSync(evoRoot, { recursive: true, force: true });
   });
 
-  it('1. 本地看板 API 完整支持 CORS 预检（OPTIONS 204）与跨域响应头', async () => {
+  it('1. 本地看板 API 移除通配 CORS，强制校验 Bearer Token、客户端头与同源 Origin', async () => {
     runtime = createEvoRuntime(evoRoot);
-    const { url } = await runtime.dashboard.start(0);
+    const { url, authToken } = await runtime.dashboard.start(0);
 
-    const optRes = await fetch(`${url}/api/routing`, { method: 'OPTIONS' });
-    expect(optRes.status).toBe(204);
-    expect(optRes.headers.get('access-control-allow-origin')).toBe('*');
-    expect(optRes.headers.get('access-control-allow-methods')).toContain('POST');
+    const unauthRes = await fetch(`${url}/api/overview`, {
+      headers: { 'X-DSH-Plugin-Client': 'dsh-evo-bundle' },
+    });
+    expect(unauthRes.status).toBe(401);
+    expect(unauthRes.headers.get('access-control-allow-origin')).toBeNull();
 
-    const getRes = await fetch(`${url}/api/overview`);
+    const noClientRes = await fetch(`${url}/api/overview`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    expect(noClientRes.status).toBe(403);
+
+    const badOriginRes = await fetch(`${url}/api/overview`, {
+      headers: {
+        Authorization: `Bearer ${authToken}`,
+        'X-DSH-Plugin-Client': 'dsh-evo-bundle',
+        Origin: 'https://evil.example',
+      },
+    });
+    expect(badOriginRes.status).toBe(403);
+
+    const getRes = await fetch(`${url}/api/overview`, {
+      headers: {
+        Authorization: `Bearer ${authToken}`,
+        'X-DSH-Plugin-Client': 'dsh-evo-bundle',
+      },
+    });
     expect(getRes.status).toBe(200);
-    expect(getRes.headers.get('access-control-allow-origin')).toBe('*');
+    expect(getRes.headers.get('access-control-allow-origin')).toBeNull();
   });
 
   it('2. client.js 在模拟 DSH __ModuleLoader__ 中正确注册侧边栏「进化中心」、主页面与设置页且仅用纯下拉框', () => {

@@ -22,9 +22,10 @@ export declare class FlashBooster {
      */
     maskTools(intent: string, allTools: ToolDescriptor[], maxTools?: number): ToolDescriptor[];
     /**
-     * 零 Token 本地日志裁切：保留头部 + 报错锚点行 + 尾部，总行数严格 <= maxLines
+     * 零 Token 本地日志裁切：保留头部 + 报错锚点行 + 尾部，
+     * 总行数严格 <= maxLines 且 UTF-8 总字节数严格 <= maxBytes（默认 16384 字节）。
      */
-    compactToolOutput(toolName: string, rawOutput: string, maxLines?: number): string;
+    compactToolOutput(toolName: string, rawOutput: string, maxLines?: number, maxBytes?: number): string;
     /**
      * 三段式冻结布局：staticPrefix 白天冻结不变，最大化 DeepSeek Context Cache 命中
      */
@@ -54,5 +55,66 @@ export declare class FlashBooster {
         allowed: boolean;
         remaining: number;
     };
+}
+export type SessionBudgetMode = 'qa' | 'coding';
+export type BudgetStepDecision = {
+    action: 'allow';
+    steps: number;
+    softCap: number;
+    hardCap: number;
+} | {
+    action: 'warn';
+    steps: number;
+    softCap: number;
+    hardCap: number;
+    message: string;
+} | {
+    action: 'reject';
+    steps: number;
+    softCap: number;
+    hardCap: number;
+    reason: string;
+};
+/**
+ * 按会话隔离的回合步数预算跟踪器（qa: 软 4 / 硬 8；coding: 软 16 / 硬 32）。
+ * - 区分「显式固定模式 (pinned)」与「默认模式」：未固定的会话在调用编码/命令工具时可自动升级为 coding
+ * - 支持显式续期（grantContinuation），并行会话互不干扰。
+ */
+export declare class TurnBudgetTracker {
+    private readonly entries;
+    private limitsFor;
+    setMode(sessionId: string, mode: SessionBudgetMode, opts?: {
+        pinned?: boolean;
+    }): void;
+    /**
+     * 仅当会话未被显式固定（pinned === false）时，允许按工具类型自动升级至 coding（16/32）。
+     */
+    promoteIfUnpinned(sessionId: string, targetMode: SessionBudgetMode): boolean;
+    grantContinuation(sessionId: string, extraSteps?: number): void;
+    beforeStep(sessionId: string, defaultMode?: SessionBudgetMode): BudgetStepDecision;
+    reset(sessionId: string): void;
+    getState(sessionId: string): {
+        mode: SessionBudgetMode;
+        steps: number;
+        softCap: number;
+        hardCap: number;
+    } | undefined;
+}
+/**
+ * 重复检索熔断器：同一会话连续 3 次相同规范化 (toolName, args) 且返回摘要无变化 → 拦截；
+ * 查询词/翻页变化或发生文件编辑/实质进展时立即重置。
+ */
+export declare class SearchLoopBreaker {
+    private readonly states;
+    private readonly pendingCalls;
+    private readonly maxRepeats;
+    constructor(maxRepeats?: number);
+    private normalizeCallKey;
+    checkBeforeCall(sessionId: string, toolName: string, args: unknown): {
+        blocked: boolean;
+        reason?: string;
+    };
+    recordAfterCall(sessionId: string, toolName: string, args: unknown, outputText: string, isError?: boolean): void;
+    reset(sessionId: string): void;
 }
 //# sourceMappingURL=booster.d.ts.map

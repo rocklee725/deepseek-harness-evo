@@ -1,15 +1,19 @@
 /**
- * Cordis 插件：DSH 真实对话事件桥接器（evo-live-bridge）
+ * Cordis 插件：DSH 真实对话事件桥接器（evo-live-bridge v0.10.0）
  * - 使用官方真实签名监听：
  *   - `session/event (session, event)`
- *   - `tools/post-execute (exec, result, next)`（纯旁路观察，永远透传 next()）
- *   - `agent/pre-step ({ agent, messages }, next)`（纯透传）
- *   - 可选 `systemPrompt.context({ name, order, interpolate: false, text })`（无则回退 .section()）
+ *   - `tools/pre-execute (exec, next)`（失败疫苗 + 重复检索熔断 + 会话级工具白名单防新注册工具越权）
+ *   - `tools/post-execute (exec, result, next)`（条件裁切：仅实际改写 content 时才计入 liveOutputLinesTrimmed）
+ *   - `agent/pre-step (input, next)`（按会话隔离的步数预算软提醒 / 硬拦截）
+ *   - 可选 `systemPrompt.context({ name, order, interpolate: false, text(assembleCtx) })`（按 assembleCtx.session 严格隔离项目记忆与施工单）
+ * - turn/end 严格校验 `data.reason?.kind === 'completed'`，且只允许蒸馏进 `candidate` 队列（需独立验收后才能晋升 active）
  * - 持久化真实对话统计到 `<evoRoot>/lineage/live-stats.json`
- * - 零额外 LLM 成本：自动沉淀用户偏好到 USER.md、聚类报错信号、3 次相似工具链自动沉淀 SKILL.md
  */
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
+import { SearchLoopBreaker, TurnBudgetTracker, } from '../flash-booster/booster.js';
+import { SecretRedactor } from '../kernel/redact.js';
 import { EvoNotebookStore } from '../memory/notebook.js';
 import { PromptCoach } from '../prompt-coach/coach.js';
 import { MagpieTierBridge } from '../routing/magpie-bridge.js';
@@ -24,32 +28,76 @@ export const inject = [
     'evoFlashBooster',
     'evoVaccine',
 ];
+export const TOOL_OUTPUT_MAX_BYTES = 16384;
 const PREFERENCE_TRIGGER_RE = /(记住以后|以后都|下次别|不要再|别再|始终用|默认用|请记住)/;
+const RUN_CODE_TOOL_NAME = 'run_code';
+export const SESSION_PRESET_TOOLS = {
+    qa: [
+        'read_file',
+        'view_file',
+        'view_file_outline',
+        'view_code_item',
+        'grep_search',
+        'find_by_name',
+        'search_web',
+        'evo_helper_brain',
+    ],
+    readonly: [
+        'read_file',
+        'view_file',
+        'view_file_outline',
+        'view_code_item',
+        'grep_search',
+        'find_by_name',
+    ],
+};
+function defaultSkippedStats() {
+    return {
+        nonCompactTool: 0,
+        downstreamValue: 0,
+        nonText: 0,
+        withinLimit: 0,
+    };
+}
 const DEFAULT_STATS = {
     liveTurns: 0,
     liveToolCalls: 0,
     liveErrors: 0,
     liveOutputLinesTrimmed: 0,
+    liveOutputOverThresholdCount: 0,
+    liveOutputSkippedByReason: defaultSkippedStats(),
     autoDistilledSkills: 0,
+    autoCandidateSkills: 0,
 };
 export function readLiveStats(evoRoot) {
     const statsPath = nodePath.join(evoRoot, 'lineage', 'live-stats.json');
     if (!fs.existsSync(statsPath)) {
-        return { ...DEFAULT_STATS };
+        return { ...DEFAULT_STATS, liveOutputSkippedByReason: defaultSkippedStats() };
     }
     try {
         const parsed = JSON.parse(fs.readFileSync(statsPath, 'utf8'));
+        const skip = parsed.liveOutputSkippedByReason;
         return {
             liveTurns: typeof parsed.liveTurns === 'number' ? parsed.liveTurns : 0,
             liveToolCalls: typeof parsed.liveToolCalls === 'number' ? parsed.liveToolCalls : 0,
             liveErrors: typeof parsed.liveErrors === 'number' ? parsed.liveErrors : 0,
             liveOutputLinesTrimmed: typeof parsed.liveOutputLinesTrimmed === 'number' ? parsed.liveOutputLinesTrimmed : 0,
+            liveOutputOverThresholdCount: typeof parsed.liveOutputOverThresholdCount === 'number'
+                ? parsed.liveOutputOverThresholdCount
+                : 0,
+            liveOutputSkippedByReason: {
+                nonCompactTool: typeof skip?.nonCompactTool === 'number' ? skip.nonCompactTool : 0,
+                downstreamValue: typeof skip?.downstreamValue === 'number' ? skip.downstreamValue : 0,
+                nonText: typeof skip?.nonText === 'number' ? skip.nonText : 0,
+                withinLimit: typeof skip?.withinLimit === 'number' ? skip.withinLimit : 0,
+            },
             autoDistilledSkills: typeof parsed.autoDistilledSkills === 'number' ? parsed.autoDistilledSkills : 0,
+            autoCandidateSkills: typeof parsed.autoCandidateSkills === 'number' ? parsed.autoCandidateSkills : 0,
             ...(typeof parsed.lastActiveAt === 'string' ? { lastActiveAt: parsed.lastActiveAt } : {}),
         };
     }
     catch {
-        return { ...DEFAULT_STATS };
+        return { ...DEFAULT_STATS, liveOutputSkippedByReason: defaultSkippedStats() };
     }
 }
 function writeLiveStats(evoRoot, stats) {
@@ -57,6 +105,74 @@ function writeLiveStats(evoRoot, stats) {
     fs.mkdirSync(lineageDir, { recursive: true });
     const statsPath = nodePath.join(lineageDir, 'live-stats.json');
     fs.writeFileSync(statsPath, JSON.stringify(stats, null, 2), 'utf8');
+}
+/**
+ * 稳定计算项目作用域 ID：
+ * - 优先使用显式 projectId / workspaceId
+ * - 若只有目录路径 cwd，使用 `proj-<slug>-<sha256(normalizedCwd).slice(0,8)>`，杜绝同名目录撞车
+ */
+export function computeProjectId(input) {
+    const explicit = input.projectId?.trim() || input.workspaceId?.trim();
+    if (explicit)
+        return explicit;
+    const rawCwd = input.cwd?.trim();
+    if (!rawCwd)
+        return undefined;
+    const normalized = nodePath.resolve(rawCwd).replace(/\\/g, '/').toLowerCase();
+    const base = nodePath.basename(normalized) || 'root';
+    const slug = base
+        .toLowerCase()
+        .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 24) || 'ws';
+    const hash = crypto.createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 8);
+    return `proj-${slug}-${hash}`;
+}
+/**
+ * 计算会话预设允许的工具交集：
+ * - 严格与当前已注册工具取交集（避免 `ctx.tools.restrict({ allow })` 因未知工具名抛异常）
+ * - 永远排除 `run_code`
+ */
+export function resolvePresetAllowlist(desiredAllow, knownTools) {
+    const knownSet = new Set(knownTools.filter((n) => n && n !== RUN_CODE_TOOL_NAME));
+    const out = [];
+    const seen = new Set();
+    for (const name of desiredAllow) {
+        if (!name || name === RUN_CODE_TOOL_NAME)
+            continue;
+        if (knownSet.has(name) && !seen.has(name)) {
+            seen.add(name);
+            out.push(name);
+        }
+    }
+    return out;
+}
+/**
+ * 将预设应用到单个会话：
+ * 1) 如果宿主 `tools.restrict` 可用，用交集后的 `allow` 收紧当前已知工具
+ * 2) 同时把允许集合写入 `sessionAllowlists`，确保后续**动态新注册**的工具也会被 `tools/pre-execute` 拦截
+ */
+export function applySessionToolPreset(sessionId, toolsSvc, desiredAllow, sessionAllowlists) {
+    const allowSet = new Set(desiredAllow.filter((n) => n && n !== RUN_CODE_TOOL_NAME));
+    sessionAllowlists.set(sessionId, allowSet);
+    const rawList = toolsSvc && typeof toolsSvc.list === 'function' ? toolsSvc.list() : [];
+    const knownNames = rawList
+        .map((item) => (typeof item === 'string' ? item : String(item?.name ?? '')))
+        .filter(Boolean);
+    const intersected = resolvePresetAllowlist(Array.from(allowSet), knownNames);
+    let restrictDispose;
+    if (toolsSvc && typeof toolsSvc.restrict === 'function' && intersected.length > 0) {
+        const d = toolsSvc.restrict({ allow: intersected });
+        if (typeof d === 'function')
+            restrictDispose = d;
+    }
+    return {
+        allow: intersected,
+        dispose: () => {
+            sessionAllowlists.delete(sessionId);
+            restrictDispose?.();
+        },
+    };
 }
 function extractTextFromContent(content) {
     if (typeof content === 'string')
@@ -93,39 +209,50 @@ function extractTextFromContent(content) {
 function extractSessionId(session, event) {
     if (session && typeof session === 'object') {
         const s = session;
-        if (typeof s.id === 'string' && s.id)
-            return s.id;
-        if (typeof s.sessionId === 'string' && s.sessionId)
-            return s.sessionId;
+        if (typeof s.id === 'string' && s.id.trim())
+            return s.id.trim();
+        if (typeof s.sessionId === 'string' && s.sessionId.trim())
+            return s.sessionId.trim();
     }
     if (event && typeof event === 'object') {
         const e = event;
-        if (typeof e.sessionId === 'string' && e.sessionId)
-            return e.sessionId;
+        if (typeof e.sessionId === 'string' && e.sessionId.trim())
+            return e.sessionId.trim();
     }
-    return 'default-session';
+    return undefined;
 }
-function extractProjectId(session, event) {
+function extractProjectIdFromObjects(session, event) {
     for (const obj of [session, event]) {
         if (!obj || typeof obj !== 'object')
             continue;
         const rec = obj;
-        if (typeof rec.projectId === 'string' && rec.projectId.trim())
-            return rec.projectId.trim();
-        if (typeof rec.workspace === 'string' && rec.workspace.trim()) {
-            return nodePath.basename(rec.workspace.trim());
-        }
-        if (typeof rec.cwd === 'string' && rec.cwd.trim()) {
-            return nodePath.basename(rec.cwd.trim());
-        }
-        const data = rec.data;
-        if (data && typeof data === 'object') {
-            const d = data;
-            if (typeof d.projectId === 'string' && d.projectId.trim())
-                return d.projectId.trim();
-            if (typeof d.cwd === 'string' && d.cwd.trim())
-                return nodePath.basename(d.cwd.trim());
-        }
+        const meta = rec.meta && typeof rec.meta === 'object' ? rec.meta : undefined;
+        const data = rec.data && typeof rec.data === 'object' ? rec.data : undefined;
+        const candidate = computeProjectId({
+            projectId: typeof rec.projectId === 'string'
+                ? rec.projectId
+                : typeof data?.projectId === 'string'
+                    ? data.projectId
+                    : undefined,
+            workspaceId: typeof rec.workspaceId === 'string'
+                ? rec.workspaceId
+                : typeof meta?.workspaceId === 'string'
+                    ? meta.workspaceId
+                    : typeof data?.workspaceId === 'string'
+                        ? data.workspaceId
+                        : undefined,
+            cwd: typeof rec.cwd === 'string'
+                ? rec.cwd
+                : typeof meta?.cwd === 'string'
+                    ? meta.cwd
+                    : typeof rec.workspace === 'string'
+                        ? rec.workspace
+                        : typeof data?.cwd === 'string'
+                            ? data.cwd
+                            : undefined,
+        });
+        if (candidate)
+            return candidate;
     }
     return undefined;
 }
@@ -148,6 +275,26 @@ function extractExecSessionId(exec) {
         }
     }
     return 'default-session';
+}
+function extractPreStepSessionId(input) {
+    if (!input || typeof input !== 'object')
+        return undefined;
+    const rec = input;
+    if (typeof rec.sessionId === 'string' && rec.sessionId.trim())
+        return rec.sessionId.trim();
+    const agent = rec.agent;
+    if (agent && typeof agent === 'object') {
+        const a = agent;
+        if (typeof a.sessionId === 'string' && a.sessionId.trim())
+            return a.sessionId.trim();
+        const sess = a.session;
+        if (sess && typeof sess === 'object') {
+            const s = sess;
+            if (typeof s.id === 'string' && s.id.trim())
+                return s.id.trim();
+        }
+    }
+    return undefined;
 }
 function extractToolErrorMessage(result) {
     const err = result.error;
@@ -186,7 +333,7 @@ function formatPlanSummary(plan) {
         lines.push(`回呼强脑条件：${plan.replanTriggers.join('；')}`);
     return lines.join('\n');
 }
-function buildHelperBrainToolDef(promptCoach, getActiveProjectId) {
+function buildHelperBrainToolDef(promptCoach, resolveProjectIdForCall) {
     return {
         name: 'evo_helper_brain',
         description: '随身辅助大脑（规划/救场/验收闭环：由用户在「进化中心」选择开关与 Magpie 路由组）。clarify=模糊需求出选择题；rewrite=整理专业提示词；plan=复杂多步任务先让强脑出施工清单；review=报错卡壳带 errorContext 让强脑复审纠偏；verify=完工交付前带 resultSummary 做交作业验收，未通过先修完再交付。',
@@ -289,7 +436,7 @@ function buildHelperBrainToolDef(promptCoach, getActiveProjectId) {
                 }
                 if (typeof value.planSummary === 'string' && value.planSummary.trim()) {
                     lines.push('');
-                    lines.push('强脑施工清单（已自动钉入上下文）：');
+                    lines.push('强脑施工清单（已自动钉入当前项目作用域）：');
                     lines.push(value.planSummary.trim());
                 }
                 if (typeof value.refinedPrompt === 'string' && value.refinedPrompt.trim()) {
@@ -325,7 +472,7 @@ function buildHelperBrainToolDef(promptCoach, getActiveProjectId) {
         },
         host: 'independent',
         timeoutMs: 65000,
-        async execute(args) {
+        async execute(args, execCtx) {
             const mode = args.mode === 'rewrite' ||
                 args.mode === 'plan' ||
                 args.mode === 'review' ||
@@ -335,7 +482,7 @@ function buildHelperBrainToolDef(promptCoach, getActiveProjectId) {
             const res = await promptCoach.assist({
                 draft: args.draft,
                 mode,
-                projectId: args.projectId?.trim() || getActiveProjectId(),
+                projectId: args.projectId?.trim() || resolveProjectIdForCall(execCtx),
                 errorContext: args.errorContext,
                 resultSummary: args.resultSummary,
             });
@@ -368,15 +515,18 @@ export function apply(ctx, config = {}) {
     const vaccine = getService(ctx, 'evoVaccine');
     const existingNotebook = getService(ctx, 'evoNotebook');
     const evoRoot = resolveEvoRoot(config.evoRoot ?? kernel?.evoRoot);
-    const notebook = existingNotebook ?? new EvoNotebookStore(evoRoot, kernel?.redactor);
+    const redactor = kernel?.redactor ?? new SecretRedactor();
+    const notebook = existingNotebook ?? new EvoNotebookStore(evoRoot, redactor);
     const existingCoach = getService(ctx, 'evoPromptCoach');
     const promptCoach = existingCoach ??
         new PromptCoach(evoRoot, {
             magpieBridge: new MagpieTierBridge({}, { evoRoot }),
             notebook,
-            redactor: kernel?.redactor,
+            redactor,
         });
     const stats = readLiveStats(evoRoot);
+    if (!stats.liveOutputSkippedByReason)
+        stats.liveOutputSkippedByReason = defaultSkippedStats();
     const maxLines = flashBooster?.config.toolOutputMaxLines ?? 60;
     const NON_COMPACT_TOOLS = new Set([
         'read_file',
@@ -386,6 +536,7 @@ export function apply(ctx, config = {}) {
         'evo_helper_brain',
     ]);
     const SHELL_TOOLS_RE = /(command|shell|bash|powershell|terminal|exec|grep|search|find)/i;
+    const CODING_AUTO_PROMOTE_RE = /^(edit_file|write_file|create_file|apply_patch|run_command|bash|powershell|terminal)$/i;
     const stateDir = nodePath.join(evoRoot, 'state');
     fs.mkdirSync(stateDir, { recursive: true });
     const candidatesPath = nodePath.join(stateDir, 'turn-candidates.json');
@@ -439,7 +590,13 @@ export function apply(ctx, config = {}) {
         }
         return windows;
     };
-    let activeProjectId;
+    // 按 sessionId 严格隔离的项目映射、工具白名单、步数预算与重复检索熔断器
+    const sessionProjectMap = new Map();
+    const sessionAllowlists = new Map();
+    const budgetTracker = new TurnBudgetTracker();
+    const searchBreaker = new SearchLoopBreaker(config.maxRepeatedSearches ?? 3);
+    const defaultBudgetMode = config.defaultBudgetMode ?? 'qa';
+    const enableBudgetGate = config.enableBudgetGate !== false;
     const turnToolBuffers = new Map();
     const completedCandidates = loadCandidates();
     const distilledSignatures = new Set();
@@ -460,6 +617,29 @@ export function apply(ctx, config = {}) {
         }
         return buf;
     };
+    // 暴露运行时控制器供宿主/测试配置会话预算模式、续期与预设白名单
+    const bridgeController = {
+        sessionProjectMap,
+        sessionAllowlists,
+        budgetTracker,
+        searchBreaker,
+        applySessionToolPreset(sessionId, desiredAllow) {
+            return applySessionToolPreset(sessionId, activeToolsSvc, desiredAllow, sessionAllowlists);
+        },
+        setSessionBudgetMode(sessionId, mode) {
+            budgetTracker.setMode(sessionId, mode);
+        },
+        grantContinuation(sessionId, extraSteps = 4) {
+            budgetTracker.grantContinuation(sessionId, extraSteps);
+        },
+    };
+    let activeToolsSvc;
+    if (typeof ctx.provide === 'function')
+        ctx.provide('evoLiveBridge', bridgeController);
+    if (typeof ctx.set === 'function')
+        ctx.set('evoLiveBridge', bridgeController);
+    else
+        ctx.evoLiveBridge = bridgeController;
     return ctx.effect(() => {
         const offSessionEvent = ctx.on('session/event', (sessionOrPayload, maybeEvent) => {
             try {
@@ -468,10 +648,11 @@ export function apply(ctx, config = {}) {
                 const eventObj = (isTwoArg ? maybeEvent : sessionOrPayload);
                 if (!eventObj || typeof eventObj !== 'object')
                     return;
-                const sessionId = extractSessionId(session, eventObj);
-                const proj = extractProjectId(session, eventObj);
-                if (proj)
-                    activeProjectId = proj;
+                const sessionId = extractSessionId(session, eventObj) ?? 'default-session';
+                const proj = extractProjectIdFromObjects(session, eventObj);
+                if (proj) {
+                    sessionProjectMap.set(sessionId, proj);
+                }
                 const eventType = typeof eventObj.type === 'string'
                     ? eventObj.type
                     : typeof eventObj.kind === 'string'
@@ -485,15 +666,21 @@ export function apply(ctx, config = {}) {
                         ? data.source
                         : undefined;
                     const sourceKind = typeof source?.kind === 'string' ? source.kind : undefined;
-                    // 仅处理真实用户发言（若无 source 字段也兼容单参数/测试数据）
                     if (sourceKind && sourceKind !== 'user')
                         return;
                     const text = extractTextFromContent(data.content ?? data.text ?? data.message).trim();
                     if (!text)
                         return;
+                    // 脱敏并归一化空白后再截断保存 taskTitle，避免前 36 字符泄露密钥
+                    const redactedTitle = redactor
+                        .redactText(text)
+                        .value.replace(/\s+/g, ' ')
+                        .trim()
+                        .slice(0, 36);
                     const buf = getTurnBuffer(sessionId);
-                    buf.taskTitle = text.slice(0, 36);
-                    memory?.indexEpisode(sessionId, text, activeProjectId);
+                    buf.taskTitle = redactedTitle || `工作流 ${sessionId}`;
+                    const scopedProject = sessionProjectMap.get(sessionId);
+                    memory?.indexEpisode(sessionId, text, scopedProject);
                     if (PREFERENCE_TRIGGER_RE.test(text)) {
                         notebook.appendUserNote(text);
                     }
@@ -504,8 +691,16 @@ export function apply(ctx, config = {}) {
                     stats.liveTurns += 1;
                     const buf = turnToolBuffers.get(sessionId);
                     turnToolBuffers.delete(sessionId);
-                    // 容忍中途小试错，只要求本轮有 >= 2 步成功工具记录，抽取 2~4 步高频核心子序列并持久化
-                    if (buf && buf.toolSequence.length >= 2 && skillLoop) {
+                    budgetTracker.reset(sessionId);
+                    searchBreaker.reset(sessionId);
+                    // 严格校验 turn/end.reason.kind === 'completed'：
+                    // aborted / blocked / error / max-tokens / 未知结果绝不计为成功，也不进入候选！
+                    const reasonObj = data.reason && typeof data.reason === 'object'
+                        ? data.reason
+                        : undefined;
+                    const reasonKind = typeof reasonObj?.kind === 'string' ? reasonObj.kind : undefined;
+                    const isCompleted = reasonKind === 'completed';
+                    if (isCompleted && buf && buf.toolSequence.length >= 2 && skillLoop) {
                         const windows = extractPatternWindows(buf.toolSequence);
                         const turnKey = `${sessionId}-t${stats.liveTurns}`;
                         const touchedSigs = [];
@@ -516,17 +711,17 @@ export function apply(ctx, config = {}) {
                             touchedSigs.push(signature);
                             completedCandidates.push({
                                 sessionId: turnKey,
-                                taskTitle: buf.taskTitle || `自动沉淀工作流`,
+                                taskTitle: buf.taskTitle || '自动沉淀工作流',
                                 toolSequence: win,
                                 success: true,
-                                tags: ['live-bridge'],
+                                tags: ['live-bridge', 'candidate'],
                             });
                         }
                         if (completedCandidates.length > 120) {
                             completedCandidates.splice(0, completedCandidates.length - 120);
                         }
                         persistCandidates(completedCandidates);
-                        const existingSkillSigs = new Set(skillLoop.listAllActive().map((s) => s.id));
+                        const existingCandIds = new Set(skillLoop.listCandidates().map((s) => s.id));
                         for (const signature of touchedSigs) {
                             if (distilledSignatures.has(signature))
                                 continue;
@@ -541,11 +736,16 @@ export function apply(ctx, config = {}) {
                             }
                             if (byTurn.size >= 3) {
                                 const matched = Array.from(byTurn.values()).slice(-5);
-                                const created = skillLoop.distillFromTrajectories(matched, 3);
+                                // Codex 验收红线 ①：completed 仅允许进入 candidate，绝不直接进入 active！
+                                const created = skillLoop.distillFromTrajectories(matched, 3, {
+                                    targetStatus: 'candidate',
+                                    verified: false,
+                                });
                                 if (created.length > 0) {
                                     distilledSignatures.add(signature);
-                                    const newlyAdded = created.filter((s) => !existingSkillSigs.has(s.id)).length;
-                                    stats.autoDistilledSkills += newlyAdded > 0 ? newlyAdded : created.length;
+                                    const newlyAdded = created.filter((s) => !existingCandIds.has(s.id)).length;
+                                    stats.autoCandidateSkills =
+                                        (stats.autoCandidateSkills ?? 0) + (newlyAdded > 0 ? newlyAdded : created.length);
                                 }
                             }
                         }
@@ -557,25 +757,43 @@ export function apply(ctx, config = {}) {
                 // 旁路观测绝不影响 DSH 主对话流
             }
         });
-        // 真实 DSH Pre-Tool 失败疫苗门禁（tools/pre-execute）
+        // 真实 DSH Pre-Tool 门禁：会话工具白名单（拦新注册工具）+ 重复检索熔断 + 失败疫苗
         const offPreExecute = ctx.on('tools/pre-execute', async (exec, next) => {
             try {
-                if (vaccine && exec && typeof exec === 'object') {
+                if (exec && typeof exec === 'object') {
                     const execObj = exec;
                     const toolName = typeof execObj.name === 'string'
                         ? execObj.name
                         : typeof execObj.toolName === 'string'
                             ? execObj.toolName
                             : '';
+                    const sessionId = extractExecSessionId(execObj);
+                    const args = execObj.arguments !== undefined ? execObj.arguments : execObj.args;
+                    // 1) 会话级工具白名单（即使运行中动态新注册的工具也无法越权）
+                    const allowSet = sessionAllowlists.get(sessionId);
+                    if (toolName && allowSet && !allowSet.has(toolName)) {
+                        return {
+                            kind: 'deny',
+                            reason: `[会话预设拦截] 当前会话不允许调用工具 ${toolName}（已阻止越权工具调用）。`,
+                        };
+                    }
+                    // 1.5) 未显式固定为 qa 的会话，调用编码/命令工具时自动升级为 coding（软 16 / 硬 32）
+                    if (toolName && CODING_AUTO_PROMOTE_RE.test(toolName)) {
+                        budgetTracker.promoteIfUnpinned(sessionId, 'coding');
+                    }
+                    // 2) 重复检索熔断（连续 3 次相同规范化参数且结果摘要无变化）
                     if (toolName && toolName !== 'evo_helper_brain') {
-                        const args = execObj.arguments !== undefined ? execObj.arguments : execObj.args;
+                        const loopCheck = searchBreaker.checkBeforeCall(sessionId, toolName, args);
+                        if (loopCheck.blocked) {
+                            return { kind: 'deny', reason: loopCheck.reason };
+                        }
+                    }
+                    // 3) 失败疫苗门禁
+                    if (vaccine && toolName && toolName !== 'evo_helper_brain') {
                         const hostObj = execObj.host && typeof execObj.host === 'object'
                             ? execObj.host
                             : undefined;
-                        const cwd = typeof hostObj?.cwd === 'string' && hostObj.cwd
-                            ? hostObj.cwd
-                            : process.cwd();
-                        const sessionId = extractExecSessionId(execObj);
+                        const cwd = typeof hostObj?.cwd === 'string' && hostObj.cwd ? hostObj.cwd : process.cwd();
                         const decision = vaccine.inspectToolCall(toolName, args, cwd, sessionId);
                         if (decision.action === 'block') {
                             return {
@@ -593,7 +811,7 @@ export function apply(ctx, config = {}) {
                 }
             }
             catch {
-                // 疫苗异常绝不阻断真实工具执行
+                // 门禁异常绝不阻断真实工具执行
             }
             return typeof next === 'function' ? next() : { kind: 'allow' };
         });
@@ -605,17 +823,17 @@ export function apply(ctx, config = {}) {
                 : typeof execObj.toolName === 'string'
                     ? execObj.toolName
                     : 'unknown_tool';
+            const sessionId = extractExecSessionId(execObj);
+            const args = execObj.arguments !== undefined ? execObj.arguments : execObj.args;
+            const isError = Boolean(resObj.isError);
+            const rawOutputText = extractTextFromContent(resObj.content) ||
+                extractTextFromContent(resObj.value) ||
+                (isError ? extractToolErrorMessage(resObj) : '');
+            const lineCount = rawOutputText ? rawOutputText.split(/\r?\n/).length : 0;
+            const byteCount = rawOutputText ? Buffer.byteLength(rawOutputText, 'utf8') : 0;
             try {
-                const sessionId = extractExecSessionId(execObj);
-                const isError = Boolean(resObj.isError);
                 stats.liveToolCalls += 1;
-                const outputText = extractTextFromContent(resObj.content) ||
-                    extractTextFromContent(resObj.value) ||
-                    (isError ? extractToolErrorMessage(resObj) : '');
-                const lineCount = outputText ? outputText.split(/\r?\n/).length : 0;
-                if (lineCount > maxLines) {
-                    stats.liveOutputLinesTrimmed += lineCount - maxLines;
-                }
+                searchBreaker.recordAfterCall(sessionId, toolName, args, rawOutputText, isError);
                 trajectory?.append({
                     sessionId,
                     kind: 'tool/after',
@@ -623,7 +841,7 @@ export function apply(ctx, config = {}) {
                         toolName,
                         isError,
                         lineCount,
-                        preview: outputText.slice(0, 400),
+                        preview: rawOutputText.slice(0, 400),
                     },
                 });
                 const buf = getTurnBuffer(sessionId);
@@ -648,86 +866,143 @@ export function apply(ctx, config = {}) {
                         stateProgressed: true,
                     });
                 }
-                persistStats();
             }
             catch {
-                // 旁路观测异常吞掉，确保永远调用并透传 next()
+                // 旁路观测异常吞掉，确保继续执行 downstream
+            }
+            const skip = (stats.liveOutputSkippedByReason ??= defaultSkippedStats());
+            const limitLines = SHELL_TOOLS_RE.test(toolName)
+                ? maxLines
+                : Math.max(maxLines * 2, 140);
+            const overThreshold = lineCount > limitLines || byteCount > TOOL_OUTPUT_MAX_BYTES;
+            if (overThreshold) {
+                stats.liveOutputOverThresholdCount = (stats.liveOutputOverThresholdCount ?? 0) + 1;
             }
             if (typeof next === 'function') {
                 const downstream = await next();
-                // 真正把超长纯文本工具日志裁切后返回给 DSH（跳过 read_file 等文件读取工具和图片块）
+                // 严格口径：只有实际改写了 downstream.content 才计入 liveOutputLinesTrimmed！
                 try {
-                    if (flashBooster &&
-                        !NON_COMPACT_TOOLS.has(toolName.toLowerCase()) &&
-                        downstream &&
-                        typeof downstream === 'object') {
+                    if (!flashBooster) {
+                        persistStats();
+                        return downstream;
+                    }
+                    if (NON_COMPACT_TOOLS.has(toolName.toLowerCase())) {
+                        if (overThreshold)
+                            skip.nonCompactTool += 1;
+                        persistStats();
+                        return downstream;
+                    }
+                    if (downstream && typeof downstream === 'object') {
                         const dec = downstream;
-                        if (dec.kind === 'accept' && dec.value === undefined) {
-                            const sourceBlocks = Array.isArray(dec.content)
-                                ? dec.content
-                                : Array.isArray(resObj.content)
-                                    ? resObj.content
-                                    : undefined;
-                            if (sourceBlocks &&
-                                sourceBlocks.length > 0 &&
-                                sourceBlocks.every((b) => b &&
-                                    typeof b === 'object' &&
-                                    b.type === 'text' &&
-                                    typeof b.text === 'string')) {
-                                const limitLines = SHELL_TOOLS_RE.test(toolName)
-                                    ? maxLines
-                                    : Math.max(maxLines * 2, 140);
-                                let changed = false;
-                                const compactedBlocks = sourceBlocks.map((b) => {
-                                    const block = b;
-                                    const lines = block.text.split(/\r?\n/).length;
-                                    if (lines > limitLines) {
-                                        changed = true;
-                                        return {
-                                            type: 'text',
-                                            text: flashBooster.compactToolOutput(toolName, block.text, limitLines),
-                                        };
-                                    }
-                                    return block;
-                                });
-                                if (changed) {
-                                    return {
-                                        ...dec,
-                                        kind: 'accept',
-                                        content: compactedBlocks,
-                                    };
+                        if (dec.kind !== 'accept') {
+                            persistStats();
+                            return downstream;
+                        }
+                        if (dec.value !== undefined) {
+                            if (overThreshold)
+                                skip.downstreamValue += 1;
+                            persistStats();
+                            return downstream;
+                        }
+                        const sourceBlocks = Array.isArray(dec.content)
+                            ? dec.content
+                            : Array.isArray(resObj.content)
+                                ? resObj.content
+                                : undefined;
+                        if (!sourceBlocks ||
+                            sourceBlocks.length === 0 ||
+                            !sourceBlocks.every((b) => b &&
+                                typeof b === 'object' &&
+                                b.type === 'text' &&
+                                typeof b.text === 'string')) {
+                            if (overThreshold)
+                                skip.nonText += 1;
+                            persistStats();
+                            return downstream;
+                        }
+                        let changed = false;
+                        let actualLinesTrimmed = 0;
+                        const compactedBlocks = sourceBlocks.map((b) => {
+                            const block = b;
+                            const beforeLines = block.text.split(/\r?\n/).length;
+                            const beforeBytes = Buffer.byteLength(block.text, 'utf8');
+                            if (beforeLines > limitLines || beforeBytes > TOOL_OUTPUT_MAX_BYTES) {
+                                const compacted = flashBooster.compactToolOutput(toolName, block.text, limitLines, TOOL_OUTPUT_MAX_BYTES);
+                                if (compacted !== block.text) {
+                                    changed = true;
+                                    const afterLines = compacted.split(/\r?\n/).length;
+                                    actualLinesTrimmed += Math.max(0, beforeLines - afterLines);
+                                    return { type: 'text', text: compacted };
                                 }
                             }
+                            return block;
+                        });
+                        if (changed) {
+                            stats.liveOutputLinesTrimmed += actualLinesTrimmed;
+                            persistStats();
+                            return {
+                                ...dec,
+                                kind: 'accept',
+                                content: compactedBlocks,
+                            };
                         }
+                        skip.withinLimit += 1;
                     }
                 }
                 catch {
                     // 裁切异常时原样放行 downstream
                 }
+                persistStats();
                 return downstream;
             }
+            persistStats();
             return result;
         });
-        const offPreStep = ctx.on('agent/pre-step', async (_input, next) => {
+        // 专注回合步数预算控制（qa: 软 4 / 硬 8；coding: 软 16 / 硬 32；并行会话严格隔离）
+        const offPreStep = ctx.on('agent/pre-step', async (input, next) => {
+            if (enableBudgetGate) {
+                const sessionId = extractPreStepSessionId(input);
+                if (sessionId) {
+                    const decision = budgetTracker.beforeStep(sessionId, defaultBudgetMode);
+                    if (decision.action === 'reject') {
+                        return { kind: 'reject' };
+                    }
+                    if (decision.action === 'warn') {
+                        return {
+                            kind: 'enter',
+                            messages: [
+                                {
+                                    role: 'user',
+                                    content: [{ type: 'text', text: decision.message }],
+                                },
+                            ],
+                        };
+                    }
+                }
+            }
             if (typeof next === 'function') {
                 return next();
             }
             return undefined;
         });
-        // 动态注册随身辅助大脑原生工具 `evo_helper_brain`（随开关实时挂载/卸载，无需重启 DSH）
-        let activeToolsSvc;
+        // 动态注册随身辅助大脑原生工具 `evo_helper_brain`
         let toolDisposer;
         let injectDisposer;
-        const toolDef = buildHelperBrainToolDef(promptCoach, () => activeProjectId);
+        const toolDef = buildHelperBrainToolDef(promptCoach, (execCtx) => {
+            const sid = extractExecSessionId(execCtx);
+            if (sid && sessionProjectMap.has(sid))
+                return sessionProjectMap.get(sid);
+            return extractProjectIdFromObjects(execCtx);
+        });
         const syncToolRegistration = () => {
             const enabled = promptCoach.isEnabled();
-            if (activeToolsSvc && enabled && !toolDisposer) {
+            if (activeToolsSvc && enabled && !toolDisposer && typeof activeToolsSvc.register === 'function') {
                 try {
                     const d = activeToolsSvc.register(toolDef);
                     toolDisposer = typeof d === 'function' ? d : () => { };
                 }
                 catch {
-                    // 宿主若重复注册或拒绝时静默降级，绝不中断聊天
+                    // 宿主若重复注册或拒绝时静默降级
                 }
             }
             else if (!enabled && toolDisposer) {
@@ -741,14 +1016,14 @@ export function apply(ctx, config = {}) {
             }
         };
         const directTools = getService(ctx, 'tools');
-        if (directTools && typeof directTools.register === 'function') {
+        if (directTools) {
             activeToolsSvc = directTools;
             syncToolRegistration();
         }
         else if (typeof ctx.inject === 'function') {
             const d = ctx.inject(['tools'], (tctx) => {
                 const svc = getService(tctx, 'tools');
-                if (svc && typeof svc.register === 'function') {
+                if (svc) {
                     activeToolsSvc = svc;
                     syncToolRegistration();
                 }
@@ -771,25 +1046,30 @@ export function apply(ctx, config = {}) {
         const unsubscribeCoach = PromptCoach.subscribe(evoRoot, () => {
             syncToolRegistration();
         });
-        // 可选接入 DSH 系统提示词动态上下文（缓存安全、interpolate: false）
+        // 可选接入 DSH 系统提示词动态上下文：严格按 assembleCtx.session 解析作用域，未知时绝不注入任何项目记忆或施工单
         let disposePrompt;
         try {
             const promptSvc = getService(ctx, 'systemPrompt');
-            const renderText = () => {
+            const renderText = (assembleCtx) => {
+                const sess = assembleCtx?.session;
+                const sessionId = extractSessionId(sess);
+                const scopedProjectId = extractProjectIdFromObjects(sess) ??
+                    (sessionId ? sessionProjectMap.get(sessionId) : undefined);
                 const summaries = skillLoop?.listSummaries(450) ?? [];
                 const skillText = summaries
                     .map((s) => `- [${s.id}] ${s.name}: ${s.summary}`)
                     .join('\n');
                 const base = notebook.renderCompactPromptContext({
-                    projectId: activeProjectId,
+                    projectId: scopedProjectId,
                     skillSummariesText: skillText,
                     maxTokens: 960,
                 });
                 const coachHint = promptCoach.isEnabled()
                     ? '[随身辅助大脑已上岗 · 规划/救场/验收闭环] 需求模糊→调 `evo_helper_brain(mode="clarify")`；多步复杂任务→先调 `mode="plan"` 出施工清单再按步干；报错卡壳→带 `errorContext` 调 `mode="review"`；完成复杂任务向用户交付前→带 `resultSummary` 调 `mode="verify"` 做交作业验收，未通过先修完再交付。'
                     : '';
-                const activePlanText = promptCoach.isEnabled()
-                    ? promptCoach.renderCompactActivePlan(180)
+                // 仅在已知 projectId 作用域时注入该项目施工单，杜绝跨项目串台！
+                const activePlanText = promptCoach.isEnabled() && scopedProjectId
+                    ? promptCoach.renderCompactActivePlan(180, scopedProjectId)
                     : '';
                 return [base, coachHint, activePlanText].filter(Boolean).join('\n\n');
             };
@@ -826,6 +1106,10 @@ export function apply(ctx, config = {}) {
             toolDisposer?.();
             injectDisposer?.();
             disposePrompt?.();
+            if (typeof ctx.set === 'function')
+                ctx.set('evoLiveBridge', undefined);
+            else if (ctx.evoLiveBridge === bridgeController)
+                delete ctx.evoLiveBridge;
         };
     });
 }

@@ -43,7 +43,9 @@ function parseSkillMarkdown(raw: string, fallbackId: string): SkillDocument {
 
   const sopMode = frontmatter.sopMode === 'guide' ? 'guide' : 'strict_steps';
   const status =
-    frontmatter.status === 'canary' || frontmatter.status === 'archived'
+    frontmatter.status === 'candidate' ||
+    frontmatter.status === 'canary' ||
+    frontmatter.status === 'archived'
       ? frontmatter.status
       : 'active';
 
@@ -88,6 +90,7 @@ function serializeSkillMarkdown(doc: SkillDocument): string {
 }
 
 export class SkillLoopManager {
+  readonly candidatesDir: string;
   readonly activeDir: string;
   readonly canaryDir: string;
   readonly archiveDir: string;
@@ -99,9 +102,11 @@ export class SkillLoopManager {
     trajectoryStore: TrajectoryStore,
     redactor: SecretRedactor = new SecretRedactor()
   ) {
+    this.candidatesDir = nodePath.join(evoRoot, 'skills', 'candidates');
     this.activeDir = nodePath.join(evoRoot, 'skills', 'active');
     this.canaryDir = nodePath.join(evoRoot, 'skills', 'canary');
     this.archiveDir = nodePath.join(evoRoot, 'skills', 'archive');
+    fs.mkdirSync(this.candidatesDir, { recursive: true });
     fs.mkdirSync(this.activeDir, { recursive: true });
     fs.mkdirSync(this.canaryDir, { recursive: true });
     fs.mkdirSync(this.archiveDir, { recursive: true });
@@ -109,19 +114,32 @@ export class SkillLoopManager {
     this.redactor = redactor;
   }
 
-  private skillFilePath(skillId: string, bucket: 'active' | 'canary' | 'archived' = 'active'): string {
+  private skillFilePath(
+    skillId: string,
+    bucket: 'candidate' | 'active' | 'canary' | 'archived' = 'active'
+  ): string {
     const dir =
-      bucket === 'canary' ? this.canaryDir : bucket === 'archived' ? this.archiveDir : this.activeDir;
+      bucket === 'candidate'
+        ? this.candidatesDir
+        : bucket === 'canary'
+          ? this.canaryDir
+          : bucket === 'archived'
+            ? this.archiveDir
+            : this.activeDir;
     return nodePath.join(dir, skillId, 'SKILL.md');
   }
 
-  /** 写入/保存合规 SKILL.md（自动脱敏正文与摘要） */
+  /** 写入/保存合规 SKILL.md（自动脱敏 name、summary、triggers 与 body） */
   saveSkill(doc: SkillDocument): SkillDocument {
+    const sanitizedName = this.redactor.redactText(doc.name).value;
     const sanitizedSummary = this.redactor.redactText(doc.summary).value;
+    const sanitizedTriggers = doc.triggers.map((t) => this.redactor.redactText(t).value);
     const sanitizedBody = this.redactor.redactText(doc.body).value;
     const normalized: SkillDocument = {
       ...doc,
+      name: sanitizedName,
       summary: sanitizedSummary,
+      triggers: sanitizedTriggers,
       body: sanitizedBody,
       updatedAt: new Date().toISOString(),
     };
@@ -129,6 +147,40 @@ export class SkillLoopManager {
     fs.mkdirSync(nodePath.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, serializeSkillMarkdown(normalized), 'utf8');
     return normalized;
+  }
+
+  listCandidates(): SkillDocument[] {
+    if (!fs.existsSync(this.candidatesDir)) return [];
+    const entries = fs.readdirSync(this.candidatesDir, { withFileTypes: true });
+    const docs: SkillDocument[] = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const mdPath = nodePath.join(this.candidatesDir, entry.name, 'SKILL.md');
+      if (!fs.existsSync(mdPath)) continue;
+      docs.push(parseSkillMarkdown(fs.readFileSync(mdPath, 'utf8'), entry.name));
+    }
+    return docs.sort((a, b) => b.hitCount - a.hitCount || a.id.localeCompare(b.id));
+  }
+
+  /**
+   * 仅当具备独立验收结果（verified === true）时，才允许将 candidate 晋升为 active。
+   */
+  promoteCandidate(skillId: string, opts: { verified: boolean; successRate?: number }): SkillDocument {
+    if (opts.verified !== true) {
+      throw new Error(`拒绝将未通过独立验收的候选技能晋升为 active: ${skillId}`);
+    }
+    const candPath = this.skillFilePath(skillId, 'candidate');
+    if (!fs.existsSync(candPath)) {
+      throw new Error(`未找到候选技能: ${skillId}`);
+    }
+    const doc = parseSkillMarkdown(fs.readFileSync(candPath, 'utf8'), skillId);
+    const promoted = this.saveSkill({
+      ...doc,
+      status: 'active',
+      successRate: typeof opts.successRate === 'number' ? opts.successRate : 1.0,
+    });
+    fs.rmSync(nodePath.dirname(candPath), { recursive: true, force: true });
+    return promoted;
   }
 
   listAllActive(): SkillDocument[] {
@@ -234,12 +286,18 @@ export class SkillLoopManager {
 
   /**
    * 零 LLM 成本确定性模式聚类：
-   * 识别 >= minMatches 次成功且工具链签名相同的相似会话，自动沉淀 strict_steps SKILL.md。
+   * 识别 >= minMatches 次成功且工具链签名相同的相似会话。
+   * - live-bridge 必须传 `{ targetStatus: 'candidate', verified: false }`：
+   *   仅允许进入 candidate，successRate 置 0，且不会进入 listAllActive()/listSummaries()！
    */
   distillFromTrajectories(
     sessions: DistillCandidateSession[],
-    minMatches = 3
+    minMatches = 3,
+    opts?: { targetStatus?: 'candidate' | 'active'; verified?: boolean }
   ): SkillDocument[] {
+    const requestedStatus = opts?.targetStatus ?? 'active';
+    const targetStatus: 'candidate' | 'active' =
+      requestedStatus === 'candidate' || opts?.verified === false ? 'candidate' : 'active';
     const groups = new Map<string, DistillCandidateSession[]>();
 
     for (const s of sessions) {
@@ -255,6 +313,7 @@ export class SkillLoopManager {
       if (matched.length < minMatches) continue;
 
       const sample = matched[0]!;
+      const safeTitle = this.redactor.redactText(sample.taskTitle).value.replace(/\s+/g, ' ').trim();
       const id = slugifyId(`sop-${sample.toolSequence.map((s) => s.toolName).join('-')}`);
       const triggers = Array.from(
         new Set([
@@ -271,7 +330,7 @@ export class SkillLoopManager {
         .join('\n');
 
       const body = [
-        `# ${sample.taskTitle}`,
+        `# ${safeTitle}`,
         '',
         '## 严格执行步骤（strict_steps）',
         stepsMarkdown,
@@ -284,22 +343,25 @@ export class SkillLoopManager {
         '- 遇到同类报错 >= 2 次时停止重试并上报压缩诊断。',
       ].join('\n');
 
+      const isCandidate = targetStatus === 'candidate';
       const doc: SkillDocument = {
         id,
-        name: `${sample.taskTitle} SOP`,
+        name: `${safeTitle} SOP`,
         version: '0.1.0',
-        summary: `高频成功工作流（${signature}），命中 ${matched.length} 次相似任务自动沉淀`,
+        summary: `高频工作流（${signature}），命中 ${matched.length} 次相似任务${
+          isCandidate ? '（候选待独立验收）' : '自动沉淀'
+        }`,
         sopMode: 'strict_steps',
         triggers,
         tags,
-        status: 'active',
+        status: targetStatus,
         hitCount: matched.length,
-        successRate: 1.0,
-        avgStepSavings: 1,
+        successRate: isCandidate ? 0 : 1.0,
+        avgStepSavings: isCandidate ? 0 : 1,
         decayScore: 1.0,
         lineageTrajectoryIds: matched.map((m) => m.sessionId),
         updatedAt: new Date().toISOString(),
-        compileCandidate: matched.length >= 5,
+        compileCandidate: !isCandidate && matched.length >= 5,
         body,
       };
 

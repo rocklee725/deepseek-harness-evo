@@ -6,6 +6,7 @@ export declare const name = "evo-dashboard";
 export declare const inject: string[];
 export interface DashboardPluginConfig extends EvoRootConfig {
     autoStart?: boolean;
+    standalone?: boolean;
     port?: number;
     magpie?: Partial<MagpieTierRoutingConfig>;
 }

@@ -239,13 +239,20 @@ describe('DSH-Evo P4.5 Magpie t2/t1/t0 路由与三档放权开关验收测试',
 
   it('5. 看板 API 支持一键切换 1/2/3 档并返回 Magpie t2/t1/t0 分工', async () => {
     runtime = createEvoRuntime(evoRoot);
-    const { url } = await runtime.dashboard.start(0);
+    const { url, authToken } = await runtime.dashboard.start(0);
+    const authHeaders = (extra: Record<string, string> = {}) => ({
+      Authorization: `Bearer ${authToken}`,
+      'X-DSH-Plugin-Client': 'dsh-evo-bundle',
+      ...extra,
+    });
 
     const html = await (await fetch(`${url}/`)).text();
     expect(html).toContain('2档 顺手托管');
     expect(html).toContain('一键撤回');
 
-    const ov1 = (await (await fetch(`${url}/api/overview`)).json()) as DashboardOverview;
+    const ov1 = (
+      await (await fetch(`${url}/api/overview`, { headers: authHeaders() })).json()
+    ) as DashboardOverview;
     expect(ov1.autonomyLevel).toBe(2);
     expect(ov1.routing.dailyWorkerModel).toBe('group/t2');
     expect(ov1.routing.auditorModel).toBe('group/t1');
@@ -253,7 +260,7 @@ describe('DSH-Evo P4.5 Magpie t2/t1/t0 路由与三档放权开关验收测试',
 
     const sw = await fetch(`${url}/api/autonomy`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ level: 3 }),
     });
     expect(sw.status).toBe(200);
@@ -378,7 +385,12 @@ describe('DSH-Evo P4.5 Magpie t2/t1/t0 路由与三档放权开关验收测试',
 
   it('8. 看板 /api/routing 端到端支持 3 岗位开关切换与自由换人', async () => {
     runtime = createEvoRuntime(evoRoot);
-    const { url } = await runtime.dashboard.start(0);
+    const { url, authToken } = await runtime.dashboard.start(0);
+    const authHeaders = (extra: Record<string, string> = {}) => ({
+      Authorization: `Bearer ${authToken}`,
+      'X-DSH-Plugin-Client': 'dsh-evo-bundle',
+      ...extra,
+    });
 
     const html = await (await fetch(`${url}/`)).text();
     expect(html).toContain('3 岗位排班开关与选人台');
@@ -409,7 +421,7 @@ describe('DSH-Evo P4.5 Magpie t2/t1/t0 路由与三档放权开关验收测试',
     expect(listed.models).toContain('group/custom-fast');
     expect(listed.models).not.toContain('some-vendor/single-model-xyz');
 
-    const getRes = await fetch(`${url}/api/routing`);
+    const getRes = await fetch(`${url}/api/routing`, { headers: authHeaders() });
     expect(getRes.status).toBe(200);
     const initial = (await getRes.json()) as {
       roster: { auditor: { enabled: boolean; model: string } };
@@ -422,7 +434,7 @@ describe('DSH-Evo P4.5 Magpie t2/t1/t0 路由与三档放权开关验收测试',
 
     const postRes = await fetch(`${url}/api/routing`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         auditor: { enabled: false },
         escalation: { enabled: true, model: 'group/t1' },
@@ -430,7 +442,9 @@ describe('DSH-Evo P4.5 Magpie t2/t1/t0 路由与三档放权开关验收测试',
     });
     expect(postRes.status).toBe(200);
 
-    const ov = (await (await fetch(`${url}/api/overview`)).json()) as DashboardOverview;
+    const ov = (
+      await (await fetch(`${url}/api/overview`, { headers: authHeaders() })).json()
+    ) as DashboardOverview;
     expect(ov.roster.auditor.enabled).toBe(false);
     expect(ov.roster.escalation.enabled).toBe(true);
     expect(ov.roster.escalation.model).toBe('group/t1');

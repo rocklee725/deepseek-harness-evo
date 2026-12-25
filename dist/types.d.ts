@@ -51,7 +51,7 @@ export interface SkillDocument {
     sopMode: 'strict_steps' | 'guide';
     triggers: string[];
     tags: string[];
-    status: 'active' | 'canary' | 'archived';
+    status: 'candidate' | 'active' | 'canary' | 'archived';
     hitCount: number;
     successRate: number;
     avgStepSavings: number;
@@ -411,12 +411,21 @@ export interface NotebookSnapshot {
     projectLimit: number;
     projectUpdatedAt?: string;
 }
+export interface LiveOutputSkippedByReason {
+    nonCompactTool: number;
+    downstreamValue: number;
+    nonText: number;
+    withinLimit: number;
+}
 export interface LiveActivityStats {
     liveTurns: number;
     liveToolCalls: number;
     liveErrors: number;
     liveOutputLinesTrimmed: number;
+    liveOutputOverThresholdCount?: number;
+    liveOutputSkippedByReason?: LiveOutputSkippedByReason;
     autoDistilledSkills: number;
+    autoCandidateSkills?: number;
     lastActiveAt?: string;
 }
 export interface PromptCoachQuestion {
@@ -503,6 +512,7 @@ export interface DashboardOverview {
     };
     metrics: {
         activeSkills: number;
+        candidateSkills?: number;
         archivedSkills: number;
         compiledPlugins: number;
         totalVaccineInterventions: number;

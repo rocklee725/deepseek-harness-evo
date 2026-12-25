@@ -201,11 +201,14 @@ describe('DSH-Evo P8 实战效能升级验收测试（真裁切/真疫苗/持久
       await ctx1.callWaterfall('tools/post-execute', [{ name: 'run_command', agent: { session } }, { isError: true, error: 'minor retry' }], () => ({ kind: 'accept' }));
       await ctx1.callWaterfall('tools/post-execute', [{ name: 'run_command', agent: { session } }, { isError: false, content: 'ok' }], () => ({ kind: 'accept' }));
       await ctx1.callWaterfall('tools/post-execute', [{ name: 'apply_patch', agent: { session } }, { isError: false, content: 'patched' }], () => ({ kind: 'accept' }));
-      ctx1.emit('session/event', session, { type: 'turn/end', data: {} });
+      ctx1.emit('session/event', session, {
+        type: 'turn/end',
+        data: { reason: { kind: 'completed' } },
+      });
     }
     ctx1.disposeAll();
 
-    // 模拟 DSH 重启后重新挂载，执行第 3 轮 -> 应跨重启累计达到 3 次并自动沉淀 SKILL.md
+    // 模拟 DSH 重启后重新挂载，执行第 3 轮 -> 应跨重启累计达到 3 次并自动沉淀到 candidate 队列
     const ctx2 = wireLiveCtx(runtime);
     const s3 = { id: 'subseq-3' };
     ctx2.emit('session/event', s3, {
@@ -215,9 +218,14 @@ describe('DSH-Evo P8 实战效能升级验收测试（真裁切/真疫苗/持久
     await ctx2.callWaterfall('tools/post-execute', [{ name: 'grep_search', agent: { session: s3 } }, { isError: false, content: 'hit' }], () => ({ kind: 'accept' }));
     await ctx2.callWaterfall('tools/post-execute', [{ name: 'run_command', agent: { session: s3 } }, { isError: false, content: 'ok' }], () => ({ kind: 'accept' }));
     await ctx2.callWaterfall('tools/post-execute', [{ name: 'apply_patch', agent: { session: s3 } }, { isError: false, content: 'patched' }], () => ({ kind: 'accept' }));
-    ctx2.emit('session/event', s3, { type: 'turn/end', data: {} });
+    ctx2.emit('session/event', s3, {
+      type: 'turn/end',
+      data: { reason: { kind: 'completed' } },
+    });
 
-    expect(runtime.skills.listAllActive().length).toBeGreaterThanOrEqual(1);
+    // Codex 验收红线 ①：自动蒸馏只进入 candidates/，不直接进入 active
+    expect(runtime.skills.listAllActive()).toHaveLength(0);
+    expect(runtime.skills.listCandidates().length).toBeGreaterThanOrEqual(1);
     expect(fs.existsSync(nodePath.join(evoRoot, 'state', 'turn-candidates.json'))).toBe(true);
     ctx2.disposeAll();
   });

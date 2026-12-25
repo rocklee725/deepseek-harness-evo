@@ -5,6 +5,7 @@
  * - UI 采用 DSH 桌面端同款哑光深炭黑设计体系（12列 Bento + 滑动开关 + 纯下拉选人 + 三标签页）
  */
 
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -26,11 +27,78 @@ import type {
   PromptCoachRequest,
 } from '../types.js';
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
-};
+export const PLUGIN_ID = 'dsh-evo-bundle';
+export const ROUTE_PREFIX = '/api/dsh-evo';
+export const CLIENT_HEADER = 'x-dsh-plugin-client';
+
+const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
+
+export interface WebServerRoute {
+  kind: 'exact';
+  path: string;
+  handler: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> | void;
+}
+
+export interface WebServerLike {
+  register(route: WebServerRoute): (() => void) | void;
+}
+
+function getHeaderString(req: http.IncomingMessage, name: string): string {
+  const val = req.headers[name.toLowerCase()];
+  if (typeof val === 'string') return val.trim();
+  if (Array.isArray(val) && typeof val[0] === 'string') return val[0].trim();
+  return '';
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+export function validateIncomingRequest(
+  req: http.IncomingMessage,
+  opts: {
+    requireClientHeader: boolean;
+    bearerToken?: string;
+  }
+): { ok: true } | { ok: false; status: number; error: string } {
+  const host = getHeaderString(req, 'host');
+  if (!host || !LOOPBACK_HOST_RE.test(host)) {
+    return { ok: false, status: 403, error: 'Forbidden: 非本机 loopback Host' };
+  }
+  const secFetchSite = getHeaderString(req, 'sec-fetch-site').toLowerCase();
+  if (secFetchSite === 'cross-site') {
+    return { ok: false, status: 403, error: 'Forbidden: 拒绝跨站请求 (Sec-Fetch-Site: cross-site)' };
+  }
+  const origin = getHeaderString(req, 'origin');
+  if (origin) {
+    let originHost = '';
+    try {
+      originHost = new URL(origin).host;
+    } catch {
+      return { ok: false, status: 403, error: 'Forbidden: 非法的 Origin 请求头' };
+    }
+    if (originHost.toLowerCase() !== host.toLowerCase()) {
+      return { ok: false, status: 403, error: 'Forbidden: Origin 与 Host 不同源' };
+    }
+  }
+  if (opts.bearerToken) {
+    const auth = getHeaderString(req, 'authorization');
+    const expected = `Bearer ${opts.bearerToken}`;
+    if (!auth || !timingSafeEqualStr(auth, expected)) {
+      return { ok: false, status: 401, error: 'Unauthorized: 缺少或无效的 Bearer Token' };
+    }
+  }
+  if (opts.requireClientHeader) {
+    const clientId = getHeaderString(req, CLIENT_HEADER);
+    if (clientId !== PLUGIN_ID) {
+      return { ok: false, status: 403, error: `Forbidden: 缺少有效的 ${CLIENT_HEADER} 请求头` };
+    }
+  }
+  return { ok: true };
+}
 
 function renderDashboardHtml(): string {
   return `<!doctype html>
@@ -906,6 +974,7 @@ export class EvolutionDashboardServer {
   private readonly magpieBridge: MagpieTierBridge;
   private readonly notebook: EvoNotebookStore;
   private readonly promptCoach: PromptCoach;
+  private readonly authToken: string;
   private server?: http.Server;
   private retryTimer?: NodeJS.Timeout;
   private stopped = false;
@@ -922,6 +991,7 @@ export class EvolutionDashboardServer {
       magpieBridge?: MagpieTierBridge;
       notebook?: EvoNotebookStore;
       promptCoach?: PromptCoach;
+      authToken?: string;
     }
   ) {
     this.evoRoot = evoRoot;
@@ -939,10 +1009,17 @@ export class EvolutionDashboardServer {
         magpieBridge: this.magpieBridge,
         notebook: this.notebook,
       });
+    const supplied = typeof opts.authToken === 'string' ? opts.authToken.trim() : '';
+    this.authToken = supplied || crypto.randomBytes(32).toString('hex');
+  }
+
+  getAuthToken(): string {
+    return this.authToken;
   }
 
   buildOverview(): DashboardOverview {
     const activeSkills = this.skillManager.listAllActive();
+    const candidateSkills = this.skillManager.listCandidates().length;
     const archiveDir = this.skillManager.archiveDir;
     const archivedSkills = fs.existsSync(archiveDir)
       ? fs.readdirSync(archiveDir, { withFileTypes: true }).filter((d) => d.isDirectory()).length
@@ -954,11 +1031,9 @@ export class EvolutionDashboardServer {
     const nbSnap = this.notebook.getSnapshot();
 
     const skillHits = activeSkills.reduce((sum, s) => sum + s.hitCount, 0);
+    // 诚实口径：不再把未实测的 liveOutputLinesTrimmed * 12 混入节省 Token 估算
     const estimatedTokensSaved =
-      skillHits * 900 +
-      totalVaccineInterventions * 600 +
-      compiledPlugins * 3500 +
-      liveStats.liveOutputLinesTrimmed * 12;
+      skillHits * 900 + totalVaccineInterventions * 600 + compiledPlugins * 3500;
 
     const budgetProbe = this.flashBooster.consumeEvolutionBudget(0);
     const reportsDir = nodePath.join(this.evoRoot, 'reports');
@@ -991,6 +1066,7 @@ export class EvolutionDashboardServer {
       },
       metrics: {
         activeSkills: activeSkills.length,
+        candidateSkills,
         archivedSkills,
         compiledPlugins,
         totalVaccineInterventions,
@@ -1014,301 +1090,373 @@ export class EvolutionDashboardServer {
   }
 
   private sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+    const payload = JSON.stringify(body);
     res.writeHead(status, {
-      ...CORS_HEADERS,
       'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(payload),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
     });
-    res.end(JSON.stringify(body));
+    res.end(payload);
+  }
+
+  private readJsonBody(req: http.IncomingMessage): Promise<string> {
+    return new Promise((resolve, reject) => {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += String(chunk);
+        if (body.length > 2 * 1024 * 1024) {
+          req.destroy();
+          reject(new Error('请求体过大'));
+        }
+      });
+      req.on('end', () => resolve(body));
+      req.on('error', reject);
+    });
+  }
+
+  private async dispatchApi(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    subPath: string,
+    searchParams: URLSearchParams,
+    mode: 'webserver' | 'standalone'
+  ): Promise<void> {
+    const method = (req.method ?? 'GET').toUpperCase();
+    const isHealth = method === 'GET' && subPath === '/health';
+    const check = validateIncomingRequest(req, {
+      requireClientHeader: !isHealth,
+      bearerToken: mode === 'standalone' && !isHealth ? this.authToken : undefined,
+    });
+    if (!check.ok) {
+      this.sendJson(res, check.status, { ok: false, error: check.error });
+      return;
+    }
+
+    if (isHealth) {
+      this.sendJson(res, 200, {
+        ok: true,
+        plugin: PLUGIN_ID,
+        version: '0.10.0',
+        mode,
+        authRequired: mode === 'standalone',
+      });
+      return;
+    }
+
+    if (method === 'GET' && subPath === '/overview') {
+      this.sendJson(res, 200, this.buildOverview());
+      return;
+    }
+
+    if (method === 'GET' && subPath === '/memory') {
+      const projectId = searchParams.get('project') || undefined;
+      this.sendJson(res, 200, this.notebook.getSnapshot(projectId));
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/memory/user') {
+      try {
+        const raw = await this.readJsonBody(req);
+        const parsed = JSON.parse(raw || '{}') as { content?: string };
+        this.sendJson(res, 200, this.notebook.writeUserMemory(parsed.content ?? ''));
+      } catch (e) {
+        this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/memory/project') {
+      try {
+        const raw = await this.readJsonBody(req);
+        const parsed = JSON.parse(raw || '{}') as { projectId?: string; content?: string };
+        if (!parsed.projectId || !parsed.projectId.trim()) {
+          this.sendJson(res, 400, { error: 'projectId 不能为空' });
+          return;
+        }
+        this.sendJson(
+          res,
+          200,
+          this.notebook.writeProjectMemory(parsed.projectId, parsed.content ?? '')
+        );
+      } catch (e) {
+        this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (method === 'GET' && subPath === '/prompt-coach') {
+      try {
+        const projectId = searchParams.get('project') || undefined;
+        const { models, gatewayReachable } = await this.magpieBridge.listAvailableModels();
+        const cfg = this.promptCoach.getConfig();
+        this.sendJson(res, 200, {
+          enabled: cfg.enabled,
+          model: cfg.model,
+          fallbackModel: cfg.fallbackModel ?? '',
+          availableModels: models,
+          gatewayReachable,
+          projects: this.notebook.listProjects(),
+          activePlan: this.promptCoach.getActivePlan(projectId) ?? null,
+        });
+      } catch (e) {
+        this.sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/prompt-coach/plan/step') {
+      try {
+        const raw = await this.readJsonBody(req);
+        const parsed = JSON.parse(raw || '{}') as {
+          stepId?: string;
+          status?: ExecutionPlanStepStatus;
+          projectId?: string;
+        };
+        if (!parsed.stepId || !parsed.status) {
+          this.sendJson(res, 400, { error: 'stepId 和 status 不能为空' });
+          return;
+        }
+        const allowed: ExecutionPlanStepStatus[] = ['pending', 'in_progress', 'done', 'blocked'];
+        if (!allowed.includes(parsed.status)) {
+          this.sendJson(res, 400, { error: '非法步骤状态' });
+          return;
+        }
+        const activePlan = this.promptCoach.updateStepStatus(
+          parsed.stepId,
+          parsed.status,
+          parsed.projectId
+        );
+        this.sendJson(res, 200, { activePlan });
+      } catch (e) {
+        this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/prompt-coach/plan/clear') {
+      try {
+        const raw = await this.readJsonBody(req);
+        const parsed = raw.trim() ? (JSON.parse(raw) as { projectId?: string }) : {};
+        this.promptCoach.clearActivePlan(parsed.projectId);
+        this.sendJson(res, 200, { activePlan: null });
+      } catch (e) {
+        this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/prompt-coach/config') {
+      try {
+        const raw = await this.readJsonBody(req);
+        const parsed = JSON.parse(raw || '{}') as {
+          enabled?: boolean;
+          model?: string;
+          fallbackModel?: string;
+        };
+        this.sendJson(res, 200, this.promptCoach.updateConfig(parsed));
+      } catch (e) {
+        this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/prompt-coach/model') {
+      try {
+        const raw = await this.readJsonBody(req);
+        const parsed = JSON.parse(raw || '{}') as { model?: string };
+        if (!parsed.model || !parsed.model.trim()) {
+          this.sendJson(res, 400, { error: 'model 不能为空' });
+          return;
+        }
+        const updated = this.promptCoach.updateConfig({ model: parsed.model });
+        this.sendJson(res, 200, { enabled: updated.enabled, model: updated.model });
+      } catch (e) {
+        this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/prompt-coach') {
+      try {
+        const raw = await this.readJsonBody(req);
+        const parsed = JSON.parse(raw || '{}') as PromptCoachRequest;
+        const result = await this.promptCoach.assist(parsed);
+        this.sendJson(res, 200, result);
+      } catch (e) {
+        this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (method === 'GET' && subPath === '/routing') {
+      try {
+        const { models, gatewayReachable } = await this.magpieBridge.listAvailableModels();
+        this.sendJson(res, 200, {
+          roster: this.magpieBridge.getRoster(),
+          routing: this.magpieBridge.config,
+          availableModels: models,
+          gatewayReachable,
+        });
+      } catch (e) {
+        this.sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/routing') {
+      try {
+        const raw = await this.readJsonBody(req);
+        const parsed = JSON.parse(raw || '{}') as Parameters<MagpieTierBridge['updateRoster']>[0];
+        const roster = this.magpieBridge.updateRoster(parsed);
+        this.sendJson(res, 200, { roster, routing: this.magpieBridge.config });
+      } catch (e) {
+        this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/autonomy') {
+      try {
+        const raw = await this.readJsonBody(req);
+        const parsed = JSON.parse(raw || '{}') as { level?: number };
+        if (parsed.level !== 1 && parsed.level !== 2 && parsed.level !== 3) {
+          this.sendJson(res, 400, { error: 'level 必须是 1 / 2 / 3' });
+          return;
+        }
+        const level = this.gatekeeper.setAutonomyLevel(parsed.level as AutonomyLevel);
+        this.sendJson(res, 200, { autonomyLevel: level });
+      } catch (e) {
+        this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/proposals/action') {
+      try {
+        const raw = await this.readJsonBody(req);
+        const parsed = JSON.parse(raw || '{}') as { proposalId?: string; action?: string };
+        const proposalId = typeof parsed.proposalId === 'string' ? parsed.proposalId.trim() : '';
+        const action = typeof parsed.action === 'string' ? parsed.action.trim() : '';
+        if (!proposalId || (action !== 'approve' && action !== 'reject' && action !== 'rollback')) {
+          this.sendJson(res, 400, { error: 'proposalId 或 action 非法' });
+          return;
+        }
+        if (action === 'approve') {
+          this.sendJson(res, 200, this.gatekeeper.approveProposalByHuman(proposalId));
+          return;
+        }
+        if (action === 'reject') {
+          this.sendJson(res, 200, this.gatekeeper.rejectProposalByHuman(proposalId));
+          return;
+        }
+        this.sendJson(res, 200, this.gatekeeper.rollback(proposalId, '看板手动一键回滚'));
+      } catch (e) {
+        this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
+
+    const actionMatch = /^\/proposals\/([^/]+)\/(approve|reject|rollback)$/.exec(subPath);
+    if (method === 'POST' && actionMatch) {
+      const proposalId = decodeURIComponent(actionMatch[1] ?? '');
+      const action = actionMatch[2];
+      if (action === 'approve') {
+        this.sendJson(res, 200, this.gatekeeper.approveProposalByHuman(proposalId));
+        return;
+      }
+      if (action === 'reject') {
+        this.sendJson(res, 200, this.gatekeeper.rejectProposalByHuman(proposalId));
+        return;
+      }
+      if (action === 'rollback') {
+        this.sendJson(res, 200, this.gatekeeper.rollback(proposalId, '看板手动一键回滚'));
+        return;
+      }
+    }
+
+    if (method === 'POST' && subPath === '/dreamer/run') {
+      if (!this.dreamer) {
+        this.sendJson(res, 404, { error: 'Dreamer 未挂载' });
+        return;
+      }
+      this.sendJson(res, 200, this.dreamer.runConsolidation({ dryRun: false }));
+      return;
+    }
+
+    this.sendJson(res, 404, { error: 'Not Found' });
+  }
+
+  registerOnWebServer(web: WebServerLike): () => void {
+    const subPaths = [
+      '/health',
+      '/overview',
+      '/memory',
+      '/memory/user',
+      '/memory/project',
+      '/prompt-coach',
+      '/prompt-coach/plan/step',
+      '/prompt-coach/plan/clear',
+      '/prompt-coach/config',
+      '/prompt-coach/model',
+      '/routing',
+      '/autonomy',
+      '/dreamer/run',
+      '/proposals/action',
+    ];
+    const disposers: Array<() => void> = [];
+    for (const subPath of subPaths) {
+      const dispose = web.register({
+        kind: 'exact',
+        path: `${ROUTE_PREFIX}${subPath}`,
+        handler: (req, res) => {
+          const url = new URL(req.url ?? `${ROUTE_PREFIX}${subPath}`, 'http://127.0.0.1');
+          return this.dispatchApi(req, res, subPath, url.searchParams, 'webserver');
+        },
+      });
+      if (typeof dispose === 'function') disposers.push(dispose);
+    }
+    return () => {
+      while (disposers.length > 0) {
+        try {
+          disposers.pop()?.();
+        } catch {
+          // 忽略路由卸载异常
+        }
+      }
+    };
   }
 
   private createHttpServer(): http.Server {
     return http.createServer((req, res) => {
-      try {
-        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-        const method = req.method ?? 'GET';
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const method = req.method ?? 'GET';
 
-        if (method === 'OPTIONS') {
-          res.writeHead(204, CORS_HEADERS);
-          res.end();
-          return;
-        }
+      if (method === 'GET' && url.pathname === '/') {
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(renderDashboardHtml());
+        return;
+      }
 
-        if (method === 'GET' && url.pathname === '/') {
-          res.writeHead(200, {
-            ...CORS_HEADERS,
-            'Content-Type': 'text/html; charset=utf-8',
-          });
-          res.end(renderDashboardHtml());
-          return;
-        }
-
-        if (method === 'GET' && url.pathname === '/api/overview') {
-          this.sendJson(res, 200, this.buildOverview());
-          return;
-        }
-
-        if (method === 'GET' && url.pathname === '/api/memory') {
-          const projectId = url.searchParams.get('project') || undefined;
-          this.sendJson(res, 200, this.notebook.getSnapshot(projectId));
-          return;
-        }
-
-        if (method === 'POST' && url.pathname === '/api/memory/user') {
-          let body = '';
-          req.on('data', (chunk) => {
-            body += String(chunk);
-          });
-          req.on('end', () => {
-            try {
-              const parsed = JSON.parse(body || '{}') as { content?: string };
-              const saved = this.notebook.writeUserMemory(parsed.content ?? '');
-              this.sendJson(res, 200, saved);
-            } catch (e) {
-              this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
-            }
-          });
-          return;
-        }
-
-        if (method === 'POST' && url.pathname === '/api/memory/project') {
-          let body = '';
-          req.on('data', (chunk) => {
-            body += String(chunk);
-          });
-          req.on('end', () => {
-            try {
-              const parsed = JSON.parse(body || '{}') as { projectId?: string; content?: string };
-              if (!parsed.projectId || !parsed.projectId.trim()) {
-                this.sendJson(res, 400, { error: 'projectId 不能为空' });
-                return;
-              }
-              const saved = this.notebook.writeProjectMemory(parsed.projectId, parsed.content ?? '');
-              this.sendJson(res, 200, saved);
-            } catch (e) {
-              this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
-            }
-          });
-          return;
-        }
-
-        if (method === 'GET' && url.pathname === '/api/prompt-coach') {
-          this.magpieBridge
-            .listAvailableModels()
-            .then(({ models, gatewayReachable }) => {
-              const cfg = this.promptCoach.getConfig();
-              this.sendJson(res, 200, {
-                enabled: cfg.enabled,
-                model: cfg.model,
-                fallbackModel: cfg.fallbackModel ?? '',
-                availableModels: models,
-                gatewayReachable,
-                projects: this.notebook.listProjects(),
-                activePlan: this.promptCoach.getActivePlan() ?? null,
-              });
-            })
-            .catch((e) => {
-              this.sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
-            });
-          return;
-        }
-
-        if (method === 'POST' && url.pathname === '/api/prompt-coach/plan/step') {
-          let body = '';
-          req.on('data', (chunk) => {
-            body += String(chunk);
-          });
-          req.on('end', () => {
-            try {
-              const parsed = JSON.parse(body || '{}') as {
-                stepId?: string;
-                status?: ExecutionPlanStepStatus;
-              };
-              if (!parsed.stepId || !parsed.status) {
-                this.sendJson(res, 400, { error: 'stepId 和 status 不能为空' });
-                return;
-              }
-              const allowed: ExecutionPlanStepStatus[] = ['pending', 'in_progress', 'done', 'blocked'];
-              if (!allowed.includes(parsed.status)) {
-                this.sendJson(res, 400, { error: '非法步骤状态' });
-                return;
-              }
-              const activePlan = this.promptCoach.updateStepStatus(parsed.stepId, parsed.status);
-              this.sendJson(res, 200, { activePlan });
-            } catch (e) {
-              this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
-            }
-          });
-          return;
-        }
-
-        if (method === 'POST' && url.pathname === '/api/prompt-coach/plan/clear') {
-          this.promptCoach.clearActivePlan();
-          this.sendJson(res, 200, { activePlan: null });
-          return;
-        }
-
-        if (method === 'POST' && url.pathname === '/api/prompt-coach/config') {
-          let body = '';
-          req.on('data', (chunk) => {
-            body += String(chunk);
-          });
-          req.on('end', () => {
-            try {
-              const parsed = JSON.parse(body || '{}') as {
-                enabled?: boolean;
-                model?: string;
-                fallbackModel?: string;
-              };
-              const updated = this.promptCoach.updateConfig(parsed);
-              this.sendJson(res, 200, updated);
-            } catch (e) {
-              this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
-            }
-          });
-          return;
-        }
-
-        if (method === 'POST' && url.pathname === '/api/prompt-coach/model') {
-          let body = '';
-          req.on('data', (chunk) => {
-            body += String(chunk);
-          });
-          req.on('end', () => {
-            try {
-              const parsed = JSON.parse(body || '{}') as { model?: string };
-              if (!parsed.model || !parsed.model.trim()) {
-                this.sendJson(res, 400, { error: 'model 不能为空' });
-                return;
-              }
-              const updated = this.promptCoach.updateConfig({ model: parsed.model });
-              this.sendJson(res, 200, { enabled: updated.enabled, model: updated.model });
-            } catch (e) {
-              this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
-            }
-          });
-          return;
-        }
-
-        if (method === 'POST' && url.pathname === '/api/prompt-coach') {
-          let body = '';
-          req.on('data', (chunk) => {
-            body += String(chunk);
-          });
-          req.on('end', () => {
-            try {
-              const parsed = JSON.parse(body || '{}') as PromptCoachRequest;
-              this.promptCoach
-                .assist(parsed)
-                .then((result) => this.sendJson(res, 200, result))
-                .catch((e) => {
-                  this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
-                });
-            } catch (e) {
-              this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
-            }
-          });
-          return;
-        }
-
-        if (method === 'GET' && url.pathname === '/api/routing') {
-          this.magpieBridge
-            .listAvailableModels()
-            .then(({ models, gatewayReachable }) => {
-              this.sendJson(res, 200, {
-                roster: this.magpieBridge.getRoster(),
-                routing: this.magpieBridge.config,
-                availableModels: models,
-                gatewayReachable,
-              });
-            })
-            .catch((e) => {
-              this.sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
-            });
-          return;
-        }
-
-        if (method === 'POST' && url.pathname === '/api/routing') {
-          let body = '';
-          req.on('data', (chunk) => {
-            body += String(chunk);
-          });
-          req.on('end', () => {
-            try {
-              const parsed = JSON.parse(body || '{}') as Parameters<
-                MagpieTierBridge['updateRoster']
-              >[0];
-              const roster = this.magpieBridge.updateRoster(parsed);
-              this.sendJson(res, 200, {
-                roster,
-                routing: this.magpieBridge.config,
-              });
-            } catch (e) {
-              this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
-            }
-          });
-          return;
-        }
-
-        if (method === 'POST' && url.pathname === '/api/autonomy') {
-          let body = '';
-          req.on('data', (chunk) => {
-            body += String(chunk);
-          });
-          req.on('end', () => {
-            try {
-              const parsed = JSON.parse(body || '{}') as { level?: number };
-              if (parsed.level !== 1 && parsed.level !== 2 && parsed.level !== 3) {
-                this.sendJson(res, 400, { error: 'level 必须是 1 / 2 / 3' });
-                return;
-              }
-              const level = this.gatekeeper.setAutonomyLevel(parsed.level as AutonomyLevel);
-              this.sendJson(res, 200, { autonomyLevel: level });
-            } catch (e) {
-              this.sendJson(res, 400, { error: e instanceof Error ? e.message : String(e) });
-            }
-          });
-          return;
-        }
-
-        const actionMatch = /^\/api\/proposals\/([^/]+)\/(approve|reject|rollback)$/.exec(
-          url.pathname
-        );
-        if (method === 'POST' && actionMatch) {
-          const proposalId = decodeURIComponent(actionMatch[1] ?? '');
-          const action = actionMatch[2];
-          if (action === 'approve') {
-            const updated = this.gatekeeper.approveProposalByHuman(proposalId);
-            this.sendJson(res, 200, updated);
-            return;
-          }
-          if (action === 'reject') {
-            const updated = this.gatekeeper.rejectProposalByHuman(proposalId);
-            this.sendJson(res, 200, updated);
-            return;
-          }
-          if (action === 'rollback') {
-            const updated = this.gatekeeper.rollback(proposalId, '看板手动一键回滚');
-            this.sendJson(res, 200, updated);
-            return;
-          }
-        }
-
-        if (method === 'POST' && url.pathname === '/api/dreamer/run') {
-          if (!this.dreamer) {
-            this.sendJson(res, 404, { error: 'Dreamer 未挂载' });
-            return;
-          }
-          const result = this.dreamer.runConsolidation({ dryRun: false });
-          this.sendJson(res, 200, result);
-          return;
-        }
-
+      let subPath = '';
+      if (url.pathname.startsWith(`${ROUTE_PREFIX}/`)) {
+        subPath = url.pathname.slice(ROUTE_PREFIX.length);
+      } else if (url.pathname.startsWith('/api/')) {
+        subPath = url.pathname.slice('/api'.length);
+      }
+      if (!subPath) {
         this.sendJson(res, 404, { error: 'Not Found' });
-      } catch (err) {
+        return;
+      }
+      this.dispatchApi(req, res, subPath, url.searchParams, 'standalone').catch((err) => {
         this.sendJson(res, 400, {
           error: err instanceof Error ? err.message : String(err),
         });
-      }
+      });
     });
   }
 
@@ -1352,11 +1500,15 @@ export class EvolutionDashboardServer {
   async start(
     port = 0,
     opts: { takeoverRetryMs?: number } = {}
-  ): Promise<{ url: string; port: number }> {
+  ): Promise<{ url: string; port: number; authToken: string }> {
     this.stopped = false;
     if (this.server) {
       const addr = this.server.address() as AddressInfo;
-      return { url: `http://127.0.0.1:${addr.port}`, port: addr.port };
+      return {
+        url: `http://127.0.0.1:${addr.port}`,
+        port: addr.port,
+        authToken: this.authToken,
+      };
     }
 
     const server = this.createHttpServer();
@@ -1371,7 +1523,7 @@ export class EvolutionDashboardServer {
       if (code === 'EADDRINUSE' && port !== 0) {
         const retryMs = opts.takeoverRetryMs ?? 5000;
         this.scheduleTakeoverRetry(port, retryMs);
-        return { url: `http://127.0.0.1:${port}`, port };
+        return { url: `http://127.0.0.1:${port}`, port, authToken: this.authToken };
       }
       throw err;
     }
@@ -1379,7 +1531,11 @@ export class EvolutionDashboardServer {
     this.clearRetryTimer();
     this.server = server;
     const addr = server.address() as AddressInfo;
-    return { url: `http://127.0.0.1:${addr.port}`, port: addr.port };
+    return {
+      url: `http://127.0.0.1:${addr.port}`,
+      port: addr.port,
+      authToken: this.authToken,
+    };
   }
 
   async stop(): Promise<void> {

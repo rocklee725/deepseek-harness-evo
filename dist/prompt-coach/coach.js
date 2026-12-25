@@ -228,6 +228,7 @@ function buildOfflinePrompt(draft, answers, memoryText) {
 export class PromptCoach {
     rootKey;
     configPath;
+    plansDir;
     activePlanPath;
     magpieBridge;
     notebook;
@@ -254,20 +255,33 @@ export class PromptCoach {
         this.rootKey = nodePath.resolve(evoRoot);
         const lineageDir = nodePath.join(evoRoot, 'lineage');
         const stateDir = nodePath.join(evoRoot, 'state');
+        const plansDir = nodePath.join(stateDir, 'plans');
         fs.mkdirSync(lineageDir, { recursive: true });
-        fs.mkdirSync(stateDir, { recursive: true });
+        fs.mkdirSync(plansDir, { recursive: true });
         this.configPath = nodePath.join(lineageDir, 'prompt-coach.json');
+        this.plansDir = plansDir;
         this.activePlanPath = nodePath.join(stateDir, 'active-plan.json');
         this.magpieBridge = opts.magpieBridge;
         this.notebook = opts.notebook;
         this.redactor = opts.redactor ?? new SecretRedactor();
         this.config = this.loadConfig();
     }
-    getActivePlan() {
-        if (!fs.existsSync(this.activePlanPath))
+    resolvePlanPath(scopeKey) {
+        const cleanScope = typeof scopeKey === 'string' ? scopeKey.trim() : '';
+        if (!cleanScope) {
+            return this.activePlanPath;
+        }
+        // 严格隔离作用域：传了 scopeKey 就绝不回退到旧全局 active-plan.json
+        const safe = cleanScope.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'scope';
+        const hash = crypto.createHash('sha256').update(cleanScope, 'utf8').digest('hex').slice(0, 8);
+        return nodePath.join(this.plansDir, `${safe}-${hash}.json`);
+    }
+    getActivePlan(scopeKey) {
+        const targetPath = this.resolvePlanPath(scopeKey);
+        if (!fs.existsSync(targetPath))
             return undefined;
         try {
-            const raw = JSON.parse(fs.readFileSync(this.activePlanPath, 'utf8'));
+            const raw = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
             if (!raw || typeof raw.goal !== 'string' || !Array.isArray(raw.steps))
                 return undefined;
             return {
@@ -289,17 +303,18 @@ export class PromptCoach {
             return undefined;
         }
     }
-    saveActivePlan(plan) {
+    saveActivePlan(plan, scopeKey) {
+        const targetPath = this.resolvePlanPath(scopeKey);
         const normalized = {
             ...plan,
             updatedAt: new Date().toISOString(),
         };
-        fs.mkdirSync(nodePath.dirname(this.activePlanPath), { recursive: true });
-        fs.writeFileSync(this.activePlanPath, JSON.stringify(normalized, null, 2), 'utf8');
+        fs.mkdirSync(nodePath.dirname(targetPath), { recursive: true });
+        fs.writeFileSync(targetPath, JSON.stringify(normalized, null, 2), 'utf8');
         return normalized;
     }
-    updateStepStatus(stepId, status) {
-        const plan = this.getActivePlan();
+    updateStepStatus(stepId, status, scopeKey) {
+        const plan = this.getActivePlan(scopeKey);
         if (!plan) {
             throw new Error('当前没有进行中的施工清单');
         }
@@ -308,15 +323,16 @@ export class PromptCoach {
             throw new Error(`未找到施工步骤: ${stepId}`);
         }
         target.status = status;
-        return this.saveActivePlan(plan);
+        return this.saveActivePlan(plan, scopeKey);
     }
-    clearActivePlan() {
-        if (fs.existsSync(this.activePlanPath)) {
-            fs.rmSync(this.activePlanPath, { force: true });
+    clearActivePlan(scopeKey) {
+        const targetPath = this.resolvePlanPath(scopeKey);
+        if (fs.existsSync(targetPath)) {
+            fs.rmSync(targetPath, { force: true });
         }
     }
-    renderCompactActivePlan(maxTokens = 180) {
-        const plan = this.getActivePlan();
+    renderCompactActivePlan(maxTokens = 180, scopeKey) {
+        const plan = this.getActivePlan(scopeKey);
         if (!plan || plan.steps.length === 0)
             return '';
         if (plan.steps.every((s) => s.status === 'done'))
@@ -439,13 +455,14 @@ export class PromptCoach {
                 safeAnswers.push({ question: q.value, answer: a.value });
             }
         }
+        const scopeKey = req.projectId?.trim() || undefined;
         const memoryText = this.notebook.renderCompactPromptContext({
-            projectId: req.projectId?.trim() || undefined,
+            projectId: scopeKey,
             maxTokens: 450,
         });
         const usedMemory = memoryText.length > 0;
-        const existingPlan = mode === 'review' || mode === 'verify' ? this.getActivePlan() : undefined;
-        const existingPlanSummary = existingPlan ? this.renderCompactActivePlan(320) : '';
+        const existingPlan = mode === 'review' || mode === 'verify' ? this.getActivePlan(scopeKey) : undefined;
+        const existingPlanSummary = existingPlan ? this.renderCompactActivePlan(320, scopeKey) : '';
         const answersBlock = safeAnswers.length
             ? safeAnswers.map((a, idx) => `${idx + 1}. 问：${a.question}\n   答：${a.answer}`).join('\n')
             : '（无）';
@@ -555,8 +572,8 @@ export class PromptCoach {
                                     : ['连续 2 次同类报错', '发现缺少前置条件或假设不成立'],
                                 createdAt: now,
                                 updatedAt: now,
-                            })
-                            : this.saveActivePlan(buildOfflinePlan(draftRedacted.value, modelId));
+                            }, scopeKey)
+                            : this.saveActivePlan(buildOfflinePlan(draftRedacted.value, modelId), scopeKey);
                         const refinedPrompt = rawRefined || formatPlanAsPrompt(plan);
                         const checklist = normalizeChecklist(parsed.checklist);
                         return {
@@ -600,7 +617,7 @@ export class PromptCoach {
                                 replanTriggers: existingPlan?.replanTriggers ?? ['连续 2 次同类报错'],
                                 createdAt: existingPlan?.createdAt ?? now,
                                 updatedAt: now,
-                            });
+                            }, scopeKey);
                         }
                         const refinedPrompt = rawRefined || '请先定位首条报错锚点，缩小改动范围并重新执行验证。';
                         const checklist = normalizeChecklist(parsed.checklist);
@@ -641,7 +658,7 @@ export class PromptCoach {
                             updatedPlan = this.saveActivePlan({
                                 ...existingPlan,
                                 steps: existingPlan.steps.map((s) => ({ ...s, status: 'done' })),
-                            });
+                            }, scopeKey);
                         }
                         const verification = {
                             passed,
@@ -744,7 +761,7 @@ export class PromptCoach {
                     };
                 }
                 const fallbackPlan = mode === 'plan'
-                    ? this.saveActivePlan(buildOfflinePlan(draftRedacted.value, modelId))
+                    ? this.saveActivePlan(buildOfflinePlan(draftRedacted.value, modelId), scopeKey)
                     : existingPlan;
                 return {
                     kind: 'ok',
@@ -774,7 +791,7 @@ export class PromptCoach {
         };
         const buildOfflineResult = (notice, refused = false, refusedModel) => {
             if (mode === 'plan') {
-                const plan = this.saveActivePlan(buildOfflinePlan(draftRedacted.value, targetModel));
+                const plan = this.saveActivePlan(buildOfflinePlan(draftRedacted.value, targetModel), scopeKey);
                 return {
                     mode,
                     model: targetModel,

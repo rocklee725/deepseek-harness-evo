@@ -98,53 +98,92 @@ export class FlashBooster {
         return scored.slice(0, maxTools).map((s) => s.tool);
     }
     /**
-     * 零 Token 本地日志裁切：保留头部 + 报错锚点行 + 尾部，总行数严格 <= maxLines
+     * 零 Token 本地日志裁切：保留头部 + 报错锚点行 + 尾部，
+     * 总行数严格 <= maxLines 且 UTF-8 总字节数严格 <= maxBytes（默认 16384 字节）。
      */
-    compactToolOutput(toolName, rawOutput, maxLines = this.config.toolOutputMaxLines) {
+    compactToolOutput(toolName, rawOutput, maxLines = this.config.toolOutputMaxLines, maxBytes = 16384) {
+        const rawBytes = Buffer.byteLength(rawOutput, 'utf8');
         const lines = rawOutput.split(/\r?\n/);
-        if (lines.length <= maxLines) {
+        if (lines.length <= maxLines && rawBytes <= maxBytes) {
             return rawOutput;
         }
-        const headBudget = Math.max(4, Math.floor(maxLines * 0.25));
-        const tailBudget = Math.max(4, Math.floor(maxLines * 0.25));
-        const middleBudget = Math.max(0, maxLines - headBudget - tailBudget - 2);
-        const headIndices = new Set();
-        for (let i = 0; i < headBudget && i < lines.length; i++)
-            headIndices.add(i);
-        const tailIndices = new Set();
-        for (let i = Math.max(0, lines.length - tailBudget); i < lines.length; i++) {
-            tailIndices.add(i);
-        }
-        const anchorIndices = [];
-        for (let i = headBudget; i < lines.length - tailBudget; i++) {
-            const line = lines[i] ?? '';
-            if (ERROR_ANCHOR_PATTERN.test(line)) {
-                anchorIndices.push(i);
-                if (anchorIndices.length >= middleBudget)
-                    break;
+        let compacted = rawOutput;
+        if (lines.length > maxLines) {
+            const headBudget = Math.max(4, Math.floor(maxLines * 0.25));
+            const tailBudget = Math.max(4, Math.floor(maxLines * 0.25));
+            const middleBudget = Math.max(0, maxLines - headBudget - tailBudget - 2);
+            const headIndices = new Set();
+            for (let i = 0; i < headBudget && i < lines.length; i++)
+                headIndices.add(i);
+            const tailIndices = new Set();
+            for (let i = Math.max(0, lines.length - tailBudget); i < lines.length; i++) {
+                tailIndices.add(i);
             }
-        }
-        const result = [];
-        for (const idx of Array.from(headIndices).sort((a, b) => a - b)) {
-            result.push(lines[idx] ?? '');
-        }
-        const omittedCount = lines.length - headIndices.size - tailIndices.size - anchorIndices.length;
-        if (anchorIndices.length > 0) {
-            result.push(`... [${toolName} 已裁切 ${Math.max(0, omittedCount)} 行无关日志，保留报错锚点] ...`);
-            for (const idx of anchorIndices) {
+            const anchorIndices = [];
+            for (let i = headBudget; i < lines.length - tailBudget; i++) {
+                const line = lines[i] ?? '';
+                if (ERROR_ANCHOR_PATTERN.test(line)) {
+                    anchorIndices.push(i);
+                    if (anchorIndices.length >= middleBudget)
+                        break;
+                }
+            }
+            const result = [];
+            for (const idx of Array.from(headIndices).sort((a, b) => a - b)) {
                 result.push(lines[idx] ?? '');
             }
+            const omittedCount = lines.length - headIndices.size - tailIndices.size - anchorIndices.length;
+            if (anchorIndices.length > 0) {
+                result.push(`... [${toolName} 已裁切 ${Math.max(0, omittedCount)} 行无关日志，保留报错锚点] ...`);
+                for (const idx of anchorIndices) {
+                    result.push(lines[idx] ?? '');
+                }
+            }
+            else {
+                result.push(`... [${toolName} 已裁切 ${Math.max(0, omittedCount)} 行中间日志] ...`);
+            }
+            const tailList = Array.from(tailIndices).sort((a, b) => a - b);
+            const remaining = maxLines - result.length;
+            const clippedTail = remaining > 0 ? tailList.slice(-remaining) : [];
+            for (const idx of clippedTail) {
+                result.push(lines[idx] ?? '');
+            }
+            compacted = result.slice(0, maxLines).join('\n');
         }
-        else {
-            result.push(`... [${toolName} 已裁切 ${Math.max(0, omittedCount)} 行中间日志] ...`);
+        if (Buffer.byteLength(compacted, 'utf8') > maxBytes) {
+            const marker = `\n... [${toolName} 单行/输出超 ${maxBytes} 字节已安全截断，保留首尾] ...\n`;
+            const markerBytes = Buffer.byteLength(marker, 'utf8');
+            const avail = Math.max(128, maxBytes - markerBytes);
+            const headBudgetBytes = Math.floor(avail * 0.5);
+            const tailBudgetBytes = avail - headBudgetBytes;
+            const sliceUtf8Head = (text, limit) => {
+                const buf = Buffer.from(text, 'utf8');
+                if (buf.length <= limit)
+                    return text;
+                let end = limit;
+                // 回退至合法 UTF-8 字符边界
+                while (end > 0 && (buf[end] & 0xc0) === 0x80)
+                    end--;
+                return buf.subarray(0, end).toString('utf8');
+            };
+            const sliceUtf8Tail = (text, limit) => {
+                const buf = Buffer.from(text, 'utf8');
+                if (buf.length <= limit)
+                    return text;
+                let start = buf.length - limit;
+                while (start < buf.length && (buf[start] & 0xc0) === 0x80)
+                    start++;
+                return buf.subarray(start).toString('utf8');
+            };
+            const head = sliceUtf8Head(compacted, headBudgetBytes);
+            const tail = sliceUtf8Tail(compacted, tailBudgetBytes);
+            compacted = `${head}${marker}${tail}`;
+            // 极端小 maxBytes 兜底
+            if (Buffer.byteLength(compacted, 'utf8') > maxBytes) {
+                compacted = sliceUtf8Head(compacted, maxBytes);
+            }
         }
-        const tailList = Array.from(tailIndices).sort((a, b) => a - b);
-        const remaining = maxLines - result.length;
-        const clippedTail = remaining > 0 ? tailList.slice(-remaining) : [];
-        for (const idx of clippedTail) {
-            result.push(lines[idx] ?? '');
-        }
-        return result.slice(0, maxLines).join('\n');
+        return compacted;
     }
     /**
      * 三段式冻结布局：staticPrefix 白天冻结不变，最大化 DeepSeek Context Cache 命中
@@ -337,6 +376,202 @@ export class FlashBooster {
         };
         fs.writeFileSync(this.budgetPath, JSON.stringify(nextLedger, null, 2), 'utf8');
         return { allowed: true, remaining: Math.max(0, limit - nextLedger.usedTokens) };
+    }
+}
+/**
+ * 按会话隔离的回合步数预算跟踪器（qa: 软 4 / 硬 8；coding: 软 16 / 硬 32）。
+ * - 区分「显式固定模式 (pinned)」与「默认模式」：未固定的会话在调用编码/命令工具时可自动升级为 coding
+ * - 支持显式续期（grantContinuation），并行会话互不干扰。
+ */
+export class TurnBudgetTracker {
+    entries = new Map();
+    limitsFor(mode) {
+        return mode === 'coding' ? { softCap: 16, hardCap: 32 } : { softCap: 4, hardCap: 8 };
+    }
+    setMode(sessionId, mode, opts = {}) {
+        const pinned = opts.pinned !== false;
+        const limits = this.limitsFor(mode);
+        const cur = this.entries.get(sessionId);
+        if (cur) {
+            cur.mode = mode;
+            cur.pinned = pinned;
+            cur.softCap = limits.softCap;
+            cur.hardCap = limits.hardCap;
+            return;
+        }
+        this.entries.set(sessionId, {
+            mode,
+            pinned,
+            steps: 0,
+            softCap: limits.softCap,
+            hardCap: limits.hardCap,
+            softWarned: false,
+        });
+    }
+    /**
+     * 仅当会话未被显式固定（pinned === false）时，允许按工具类型自动升级至 coding（16/32）。
+     */
+    promoteIfUnpinned(sessionId, targetMode) {
+        const cur = this.entries.get(sessionId);
+        if (cur?.pinned)
+            return false;
+        if (cur && cur.mode === targetMode)
+            return false;
+        const limits = this.limitsFor(targetMode);
+        if (cur) {
+            cur.mode = targetMode;
+            cur.softCap = Math.max(cur.softCap, limits.softCap);
+            cur.hardCap = Math.max(cur.hardCap, limits.hardCap);
+            if (cur.steps < cur.softCap)
+                cur.softWarned = false;
+            return true;
+        }
+        this.entries.set(sessionId, {
+            mode: targetMode,
+            pinned: false,
+            steps: 0,
+            softCap: limits.softCap,
+            hardCap: limits.hardCap,
+            softWarned: false,
+        });
+        return true;
+    }
+    grantContinuation(sessionId, extraSteps = 4) {
+        const cur = this.entries.get(sessionId) ?? {
+            mode: 'qa',
+            pinned: false,
+            steps: 0,
+            ...this.limitsFor('qa'),
+            softWarned: false,
+        };
+        const delta = Math.max(1, Math.round(extraSteps));
+        cur.hardCap += delta;
+        cur.softCap = Math.max(cur.softCap, cur.steps + Math.ceil(delta / 2));
+        cur.softWarned = false;
+        this.entries.set(sessionId, cur);
+    }
+    beforeStep(sessionId, defaultMode = 'qa') {
+        let entry = this.entries.get(sessionId);
+        if (!entry) {
+            const limits = this.limitsFor(defaultMode);
+            entry = {
+                mode: defaultMode,
+                pinned: false,
+                steps: 0,
+                softCap: limits.softCap,
+                hardCap: limits.hardCap,
+                softWarned: false,
+            };
+            this.entries.set(sessionId, entry);
+        }
+        entry.steps += 1;
+        if (entry.steps > entry.hardCap) {
+            return {
+                action: 'reject',
+                steps: entry.steps,
+                softCap: entry.softCap,
+                hardCap: entry.hardCap,
+                reason: `[预算硬上限] 会话 ${sessionId} 当前模式 ${entry.mode} 已超出单轮 ${entry.hardCap} 步上限，请先总结已有结论或显式续期后再继续。`,
+            };
+        }
+        if (entry.steps >= entry.softCap && !entry.softWarned) {
+            entry.softWarned = true;
+            return {
+                action: 'warn',
+                steps: entry.steps,
+                softCap: entry.softCap,
+                hardCap: entry.hardCap,
+                message: `[预算提醒] 本轮已执行 ${entry.steps}/${entry.hardCap} 步（${entry.mode} 模式）。请收敛结论、避免重复检索；若确需继续请简述下一步理由。`,
+            };
+        }
+        return {
+            action: 'allow',
+            steps: entry.steps,
+            softCap: entry.softCap,
+            hardCap: entry.hardCap,
+        };
+    }
+    reset(sessionId) {
+        this.entries.delete(sessionId);
+    }
+    getState(sessionId) {
+        const entry = this.entries.get(sessionId);
+        if (!entry)
+            return undefined;
+        return {
+            mode: entry.mode,
+            steps: entry.steps,
+            softCap: entry.softCap,
+            hardCap: entry.hardCap,
+        };
+    }
+}
+const MUTATING_PROGRESS_TOOLS_RE = /(edit|write|create|patch|update|delete|rename|move)_file|apply_patch/i;
+function stableNormalizeArgs(args) {
+    if (args === null || args === undefined)
+        return '';
+    if (typeof args === 'string')
+        return args.trim().replace(/\s+/g, ' ');
+    if (typeof args !== 'object')
+        return String(args);
+    if (Array.isArray(args))
+        return `[${args.map(stableNormalizeArgs).join(',')}]`;
+    const rec = args;
+    const keys = Object.keys(rec).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableNormalizeArgs(rec[k])}`).join(',')}}`;
+}
+/**
+ * 重复检索熔断器：同一会话连续 3 次相同规范化 (toolName, args) 且返回摘要无变化 → 拦截；
+ * 查询词/翻页变化或发生文件编辑/实质进展时立即重置。
+ */
+export class SearchLoopBreaker {
+    states = new Map();
+    pendingCalls = new Map();
+    maxRepeats;
+    constructor(maxRepeats = 3) {
+        this.maxRepeats = Math.max(2, maxRepeats);
+    }
+    normalizeCallKey(toolName, args) {
+        return `${toolName.trim().toLowerCase()}|${stableNormalizeArgs(args)}`;
+    }
+    checkBeforeCall(sessionId, toolName, args) {
+        const key = this.normalizeCallKey(toolName, args);
+        if (MUTATING_PROGRESS_TOOLS_RE.test(toolName)) {
+            this.states.delete(sessionId);
+            this.pendingCalls.set(sessionId, key);
+            return { blocked: false };
+        }
+        this.pendingCalls.set(sessionId, key);
+        const st = this.states.get(sessionId);
+        if (st && st.lastCallKey === key && st.repeatCount >= this.maxRepeats) {
+            return {
+                blocked: true,
+                reason: `[重复检索熔断] 工具 ${toolName} 相同参数已连续重复 ${st.repeatCount} 次且结果无变化，请更换关键词、翻页或直接给出当前结论。`,
+            };
+        }
+        return { blocked: false };
+    }
+    recordAfterCall(sessionId, toolName, args, outputText, isError = false) {
+        if (!isError && MUTATING_PROGRESS_TOOLS_RE.test(toolName)) {
+            this.states.delete(sessionId);
+            return;
+        }
+        const callKey = this.normalizeCallKey(toolName, args);
+        const digest = crypto.createHash('sha256').update(outputText, 'utf8').digest('hex').slice(0, 16);
+        const cur = this.states.get(sessionId);
+        if (cur && cur.lastCallKey === callKey && cur.lastDigest === digest) {
+            cur.repeatCount += 1;
+            return;
+        }
+        this.states.set(sessionId, {
+            lastCallKey: callKey,
+            lastDigest: digest,
+            repeatCount: 1,
+        });
+    }
+    reset(sessionId) {
+        this.states.delete(sessionId);
+        this.pendingCalls.delete(sessionId);
     }
 }
 //# sourceMappingURL=booster.js.map

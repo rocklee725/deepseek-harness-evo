@@ -15,6 +15,7 @@ export declare function detectModelRefusal(text: string): boolean;
 export declare class PromptCoach {
     private readonly rootKey;
     private readonly configPath;
+    private readonly plansDir;
     private readonly activePlanPath;
     private readonly magpieBridge;
     private readonly notebook;
@@ -26,11 +27,12 @@ export declare class PromptCoach {
         notebook: EvoNotebookStore;
         redactor?: SecretRedactor;
     });
-    getActivePlan(): ExecutionPlanDocument | undefined;
-    saveActivePlan(plan: ExecutionPlanDocument): ExecutionPlanDocument;
-    updateStepStatus(stepId: string, status: ExecutionPlanStepStatus): ExecutionPlanDocument;
-    clearActivePlan(): void;
-    renderCompactActivePlan(maxTokens?: number): string;
+    private resolvePlanPath;
+    getActivePlan(scopeKey?: string): ExecutionPlanDocument | undefined;
+    saveActivePlan(plan: ExecutionPlanDocument, scopeKey?: string): ExecutionPlanDocument;
+    updateStepStatus(stepId: string, status: ExecutionPlanStepStatus, scopeKey?: string): ExecutionPlanDocument;
+    clearActivePlan(scopeKey?: string): void;
+    renderCompactActivePlan(maxTokens?: number, scopeKey?: string): string;
     private loadConfig;
     getConfig(): PromptCoachConfig;
     isEnabled(): boolean;
