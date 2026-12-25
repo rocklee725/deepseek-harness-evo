@@ -386,17 +386,48 @@ describe('P9 Codex 独立评审全部收紧验收测试', () => {
       grantContinuation(sid: string, extra?: number): void;
     };
 
-    // 会话 A 走 qa：第 4 步软提醒，第 9 步硬拦截
+    // 会话 A 走 qa：第 4 步软提醒，保留上游消息并插在 snapshot 之前，且具备合法 id/source.kind；第 9 步硬拦截
     const passDecision = { kind: 'passthrough' };
+    const userMsg = {
+      id: 'u-1',
+      role: 'user',
+      source: { kind: 'user' },
+      content: [{ type: 'text', text: 'original user msg' }],
+    };
+    const snapshotMsg = {
+      id: 'snap-1',
+      role: 'user',
+      source: { kind: 'runtime-context', form: 'snapshot', sections: [] },
+      content: [{ type: 'text', text: 'runtime context' }],
+    };
+    const enterDecision = { kind: 'enter', messages: [userMsg, snapshotMsg] };
+
     expect(await ctx.waterfall('agent/pre-step', { sessionId: 'qa-a' }, passDecision)).toBe(passDecision);
     expect(await ctx.waterfall('agent/pre-step', { sessionId: 'qa-a' }, passDecision)).toBe(passDecision);
     expect(await ctx.waterfall('agent/pre-step', { sessionId: 'qa-a' }, passDecision)).toBe(passDecision);
-    const warn = (await ctx.waterfall('agent/pre-step', { sessionId: 'qa-a' }, passDecision)) as {
+    const warn = (await ctx.waterfall('agent/pre-step', { sessionId: 'qa-a' }, enterDecision)) as {
       kind: string;
-      messages: Array<{ content: Array<{ text: string }> }>;
+      messages: Array<{
+        id?: string;
+        role: string;
+        source?: { kind?: string; form?: string; summary?: string };
+        content: Array<{ text: string }>;
+      }>;
     };
     expect(warn.kind).toBe('enter');
-    expect(warn.messages[0]!.content[0]!.text).toContain('预算提醒');
+    expect(warn.messages).toHaveLength(3);
+    expect(warn.messages[0]).toBe(userMsg);
+    expect(warn.messages[2]).toBe(snapshotMsg);
+    const noticeMsg = warn.messages[1]!;
+    expect(typeof noticeMsg.id).toBe('string');
+    expect(noticeMsg.id!.length).toBeGreaterThan(0);
+    expect(noticeMsg.role).toBe('user');
+    expect(noticeMsg.source).toEqual({
+      kind: 'dsh-evo-budget',
+      form: 'notice',
+      summary: '步数预算提醒',
+    });
+    expect(noticeMsg.content[0]!.text).toContain('预算提醒');
 
     for (let i = 5; i <= 8; i++) {
       expect(await ctx.waterfall('agent/pre-step', { sessionId: 'qa-a' }, passDecision)).toBe(passDecision);
@@ -413,7 +444,7 @@ describe('P9 Codex 独立评审全部收紧验收测试', () => {
     bridge.grantContinuation('qa-a', 4);
     expect(await ctx.waterfall('agent/pre-step', { sessionId: 'qa-a' }, passDecision)).toBe(passDecision);
 
-    // 未显式固定的会话调用 edit_file 自动升级为 coding（软 16 / 硬 32）
+    // 未显式固定的会话调用 edit_file 或真实 DSH 工具名 pwsh 自动升级为 coding（软 16 / 硬 32）
     await ctx.waterfall(
       'tools/pre-execute',
       { name: 'edit_file', sessionId: 'auto-code' },
@@ -421,6 +452,17 @@ describe('P9 Codex 独立评审全部收紧验收测试', () => {
     );
     for (let i = 1; i <= 10; i++) {
       expect(await ctx.waterfall('agent/pre-step', { sessionId: 'auto-code' }, passDecision)).toBe(
+        passDecision
+      );
+    }
+
+    await ctx.waterfall(
+      'tools/pre-execute',
+      { name: 'pwsh', sessionId: 'auto-pwsh' },
+      { kind: 'allow' }
+    );
+    for (let i = 1; i <= 10; i++) {
+      expect(await ctx.waterfall('agent/pre-step', { sessionId: 'auto-pwsh' }, passDecision)).toBe(
         passDecision
       );
     }

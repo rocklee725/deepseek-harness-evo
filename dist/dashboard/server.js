@@ -1073,7 +1073,7 @@ export class EvolutionDashboardServer {
             this.sendJson(res, 200, {
                 ok: true,
                 plugin: PLUGIN_ID,
-                version: '0.10.0',
+                version: '0.10.1',
                 mode,
                 authRequired: mode === 'standalone',
             });

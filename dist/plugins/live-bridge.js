@@ -33,6 +33,9 @@ const PREFERENCE_TRIGGER_RE = /(记住以后|以后都|下次别|不要再|别�
 const RUN_CODE_TOOL_NAME = 'run_code';
 export const SESSION_PRESET_TOOLS = {
     qa: [
+        'read',
+        'grep',
+        'glob',
         'read_file',
         'view_file',
         'view_file_outline',
@@ -43,6 +46,9 @@ export const SESSION_PRESET_TOOLS = {
         'evo_helper_brain',
     ],
     readonly: [
+        'read',
+        'grep',
+        'glob',
         'read_file',
         'view_file',
         'view_file_outline',
@@ -529,6 +535,7 @@ export function apply(ctx, config = {}) {
         stats.liveOutputSkippedByReason = defaultSkippedStats();
     const maxLines = flashBooster?.config.toolOutputMaxLines ?? 60;
     const NON_COMPACT_TOOLS = new Set([
+        'read',
         'read_file',
         'view_file',
         'view_file_outline',
@@ -536,7 +543,7 @@ export function apply(ctx, config = {}) {
         'evo_helper_brain',
     ]);
     const SHELL_TOOLS_RE = /(command|shell|bash|powershell|terminal|exec|grep|search|find)/i;
-    const CODING_AUTO_PROMOTE_RE = /^(edit_file|write_file|create_file|apply_patch|run_command|bash|powershell|terminal)$/i;
+    const CODING_AUTO_PROMOTE_RE = /^(edit|write|edit_file|write_file|create_file|apply_patch|pwsh|run_command|bash|powershell|terminal)$/i;
     const stateDir = nodePath.join(evoRoot, 'state');
     fs.mkdirSync(stateDir, { recursive: true });
     const candidatesPath = nodePath.join(stateDir, 'turn-candidates.json');
@@ -968,14 +975,41 @@ export function apply(ctx, config = {}) {
                         return { kind: 'reject' };
                     }
                     if (decision.action === 'warn') {
+                        const downstream = typeof next === 'function' ? await next() : undefined;
+                        if (downstream &&
+                            typeof downstream === 'object' &&
+                            downstream.kind === 'reject') {
+                            return downstream;
+                        }
+                        const noticeMessage = {
+                            id: crypto.randomUUID(),
+                            role: 'user',
+                            source: {
+                                kind: 'dsh-evo-budget',
+                                form: 'notice',
+                                summary: '步数预算提醒',
+                            },
+                            content: [{ type: 'text', text: decision.message }],
+                        };
+                        if (downstream &&
+                            typeof downstream === 'object' &&
+                            downstream.kind === 'enter' &&
+                            Array.isArray(downstream.messages)) {
+                            const decObj = downstream;
+                            const admitted = decObj.messages;
+                            const snapshotIdx = admitted.findIndex((msg) => {
+                                const src = msg && typeof msg === 'object' ? msg.source : undefined;
+                                return src?.form === 'snapshot';
+                            });
+                            const at = snapshotIdx === -1 ? admitted.length : snapshotIdx;
+                            return {
+                                ...decObj,
+                                messages: [...admitted.slice(0, at), noticeMessage, ...admitted.slice(at)],
+                            };
+                        }
                         return {
                             kind: 'enter',
-                            messages: [
-                                {
-                                    role: 'user',
-                                    content: [{ type: 'text', text: decision.message }],
-                                },
-                            ],
+                            messages: [noticeMessage],
                         };
                     }
                 }
